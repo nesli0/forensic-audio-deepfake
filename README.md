@@ -10,7 +10,7 @@ This project studies how telephone channels affect audio deepfake detection. It 
 
 ## Project status
 
-Phase 2 adds the CNN, clean and augmented training, and reference baseline scoring to the Phase 1 audio pipeline. The full evaluation suite, reports, and demo follow the [roadmap](ROADMAP.md).
+Phase 3 adds the channel evaluation suite, clean development calibration, publication figures, and forensic examination reports. The demo and notebook follow the [roadmap](ROADMAP.md).
 
 ## Local setup
 
@@ -104,6 +104,19 @@ To use the configured wav2vec 2.0 classifier instead, install Transformers into 
 python -m pip install transformers==5.2.0
 python -m src.baseline --backend wav2vec2 --split eval --condition full_telephony
 ```
+
+## Evaluate channel robustness and report an examination
+
+```bash
+python -m src.evaluate --baseline aasist
+python -m src.forensic_report data/custom_phone/real/example.wav --model model_a
+```
+
+Evaluation writes `results/metrics.json`, `results/summary_table.csv`, `results/calibration.json`, and five figures under `results/figures/`. The AASIST run requires the upstream checkout described above. Use `--baseline wav2vec2` to select the alternative.
+
+Each model's operating threshold and likelihood-ratio calibrator are fitted on clean development scores. The summary reports EER in percent, ROC-AUC, false alarm and miss rates as fractions, and the class-balanced log likelihood-ratio cost `cllr`. The condition EER operating point is the attainable threshold closest to equal errors. The interpolated EER can differ from either rate at that threshold. The hypothesis intervals use paired speaker resampling of the official evaluation split. Custom phone recordings are scored in their recorded condition.
+
+The examination command verifies the checkpoint against its saved calibration, then writes Markdown and JSON under `results/reports/`. The recording path above is an example. Use `--condition full_telephony` to examine the same recording after channel simulation.
 
 ## Forensic use
 

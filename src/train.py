@@ -40,13 +40,8 @@ def _seed_worker(worker_id: int) -> None:
     np.random.seed(seed)
 
 
-def binary_metrics(labels: ArrayLike, scores: ArrayLike) -> dict[str, float]:
-    """Return ROC-AUC and linearly interpolated EER (%) for spoof-positive scores."""
-    labels = np.asarray(labels)
-    if not np.array_equal(np.unique(labels), [0, 1]):
-        raise ValueError("ROC-AUC and EER require both bona fide (0) and spoof (1) trials.")
-    far, tpr, _ = roc_curve(labels, scores, drop_intermediate=False)
-    miss = 1.0 - tpr
+def interpolated_eer(far: np.ndarray, miss: np.ndarray) -> float:
+    """Return the equal-error fraction by interpolating between ROC points."""
     difference = far - miss
     upper = int(np.searchsorted(difference, 0.0))
     eer = far[upper]
@@ -54,7 +49,16 @@ def binary_metrics(labels: ArrayLike, scores: ArrayLike) -> dict[str, float]:
         lower = upper - 1
         fraction = -difference[lower] / (difference[upper] - difference[lower])
         eer = far[lower] + fraction * (far[upper] - far[lower])
-    return {"auc": float(roc_auc_score(labels, scores)), "eer_percent": float(100 * eer)}
+    return float(eer)
+
+
+def binary_metrics(labels: ArrayLike, scores: ArrayLike) -> dict[str, float]:
+    """Return ROC-AUC and linearly interpolated EER (%) for spoof-positive scores."""
+    labels = np.asarray(labels)
+    if not np.array_equal(np.unique(labels), [0, 1]):
+        raise ValueError("ROC-AUC and EER require both bona fide (0) and spoof (1) trials.")
+    far, tpr, _ = roc_curve(labels, scores, drop_intermediate=False)
+    return {"auc": float(roc_auc_score(labels, scores)), "eer_percent": 100 * interpolated_eer(far, 1.0 - tpr)}
 
 
 def _run_epoch(
