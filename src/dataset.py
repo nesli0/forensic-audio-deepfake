@@ -156,15 +156,15 @@ def utterance_rng(seed: int, utterance_id: str, epoch: int = 0) -> np.random.Gen
 
 
 class _AudioSample(TypedDict):
-    waveform: torch.Tensor
     label: int
     utterance_id: str
     speaker_id: str
 
 
 class AudioSample(_AudioSample, total=False):
-    """An audio example with optional CNN features for default DataLoader collation."""
+    """An example with waveforms, CNN features, or both for default DataLoader collation."""
 
+    waveform: torch.Tensor
     features: torch.Tensor
 
 
@@ -178,14 +178,18 @@ class AudioDataset(Dataset[AudioSample]):
         *,
         condition: str = "clean",
         feature_extractor: FeatureExtractor | None = None,
+        include_waveform: bool = True,
         seed: int = 2026,
     ) -> None:
         if condition == "augmented" and any(record.split != "train" for record in records):
             raise ValueError("Random channel augmentation is only available for the official training split.")
+        if not include_waveform and feature_extractor is None:
+            raise ValueError("The dataset must return waveforms, features, or both.")
         self.records = tuple(records)
         self.preprocessor = preprocessor
         self.condition = condition
         self.feature_extractor = feature_extractor
+        self.include_waveform = include_waveform
         self.seed = seed
         self.epoch = 0
 
@@ -197,6 +201,7 @@ class AudioDataset(Dataset[AudioSample]):
         *,
         condition: str = "clean",
         include_features: bool = True,
+        include_waveform: bool = True,
     ) -> AudioDataset:
         """Create a dataset using the same waveform and feature settings across models."""
         return cls(
@@ -204,6 +209,7 @@ class AudioDataset(Dataset[AudioSample]):
             WaveformPreprocessor.from_config(config),
             condition=condition,
             feature_extractor=FeatureExtractor.from_config(config) if include_features else None,
+            include_waveform=include_waveform,
             seed=config["seed"],
         )
 
@@ -221,11 +227,12 @@ class AudioDataset(Dataset[AudioSample]):
         rng = utterance_rng(self.seed, record.utterance_id, epoch)
         waveform = self.preprocessor(waveform, condition=self.condition, rng=rng)
         sample: AudioSample = {
-            "waveform": torch.from_numpy(waveform),
             "label": record.label,
             "utterance_id": record.utterance_id,
             "speaker_id": record.speaker_id,
         }
+        if self.include_waveform:
+            sample["waveform"] = torch.from_numpy(waveform)
         if self.feature_extractor is not None:
             sample["features"] = torch.from_numpy(self.feature_extractor(waveform))
         return sample

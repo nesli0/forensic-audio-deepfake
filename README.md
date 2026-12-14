@@ -10,7 +10,7 @@ This project studies how telephone channels affect audio deepfake detection. It 
 
 ## Project status
 
-Phase 1 provides the official split loader, optional balanced training subset, BCE class weighting, seeded channel simulations, and 16 kHz preprocessing with LFCC or log-mel features. Training, baseline evaluation, forensic reports, and the demo are planned in the [roadmap](ROADMAP.md).
+Phase 2 adds the CNN, clean and augmented training, and reference baseline scoring to the Phase 1 audio pipeline. The full evaluation suite, reports, and demo follow the [roadmap](ROADMAP.md).
 
 ## Local setup
 
@@ -77,6 +77,33 @@ print(prepared.shape, extract(prepared).shape)
 ```
 
 With the default LFCC configuration, the output is `(64000,) (1, 60, 398)`.
+
+## Train the two CNNs
+
+From the repository root, use the activated environment's Python or substitute the path to the environment's interpreter.
+
+```bash
+python -m src.train --mode clean --balanced-train
+python -m src.train --mode augmented --balanced-train
+```
+
+Use `--dataset-root` to point to a local dataset mount. Omit `--balanced-train` in both commands to use the full training partition with the default configuration. Both runs log loss, ROC-AUC, and EER per epoch. Checkpoints are selected by clean development EER and written with the JSON histories under `checkpoints/`.
+
+## Run a reference baseline
+
+The AASIST loader uses the architecture, configuration, and bundled pretrained weights from the upstream checkout. [Official AASIST repository](https://github.com/clovaai/aasist)
+
+```bash
+git clone https://github.com/clovaai/aasist external/aasist
+python -m src.baseline --backend aasist --split eval --condition full_telephony
+```
+
+To use the configured wav2vec 2.0 classifier instead, install Transformers into the project environment and select the alternate backend. The model revision is pinned in the configuration and the first run downloads the weights. [Wav2vec 2.0 model card](https://huggingface.co/Vansh180/deepfake-audio-wav2vec2)
+
+```bash
+python -m pip install transformers==5.2.0
+python -m src.baseline --backend wav2vec2 --split eval --condition full_telephony
+```
 
 ## Forensic use
 
