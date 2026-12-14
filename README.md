@@ -10,7 +10,7 @@ This project studies how telephone channels affect audio deepfake detection. It 
 
 ## Project status
 
-Phase 3 adds the channel evaluation suite, clean development calibration, publication figures, and forensic examination reports. The demo and notebook follow the [roadmap](ROADMAP.md).
+The repository includes training, channel evaluation, forensic reports, a local Gradio demo, and a Colab/Kaggle notebook. See the [roadmap](ROADMAP.md) for the experimental design.
 
 ## Local setup
 
@@ -117,6 +117,28 @@ Evaluation writes `results/metrics.json`, `results/summary_table.csv`, `results/
 Each model's operating threshold and likelihood-ratio calibrator are fitted on clean development scores. The summary reports EER in percent, ROC-AUC, false alarm and miss rates as fractions, and the class-balanced log likelihood-ratio cost `cllr`. The condition EER operating point is the attainable threshold closest to equal errors. The interpolated EER can differ from either rate at that threshold. The hypothesis intervals use paired speaker resampling of the official evaluation split. Custom phone recordings are scored in their recorded condition.
 
 The examination command verifies the checkpoint against its saved calibration, then writes Markdown and JSON under `results/reports/`. The recording path above is an example. Use `--condition full_telephony` to examine the same recording after channel simulation.
+
+## Compare models in the Gradio app
+
+Train both CNNs and run evaluation first so the checkpoints and `calibration.json` are available. Start the app using the same run configuration.
+
+```bash
+python app.py
+```
+
+Open [the local Gradio app](http://127.0.0.1:7860), upload a recording or use the microphone, and select **Analyze recording**. The telephone switch applies the same simulated signal to both models. The comparison shows raw spoof scores, each model's clean threshold, and calibrated LR. The spectrogram reflects the analyzed waveform, and each model produces a downloadable Markdown and JSON report. The report hash covers the file received by the app.
+
+## Run the notebook or the smoke tests
+
+Open [run_experiments.ipynb](notebooks/run_experiments.ipynb) in Colab or Kaggle. Set the checkout and dataset location in the first code cell. The notebook trains both models, runs the benchmark, and displays the training histories, comparison table, hypothesis intervals, and five figures. To open its outputs in Gradio, point `python app.py --config` at its generated `experiment_config.yaml`.
+
+Run the tests from the repository root with the project environment active.
+
+```bash
+pytest tests/test_pipeline.py
+```
+
+The tests exercise seeded degradation, feature extraction, CNN training, the fixed-threshold metrics, LR calibration, report generation, and the Gradio comparison with synthetic waveforms and temporary checkpoints.
 
 ## Forensic use
 
