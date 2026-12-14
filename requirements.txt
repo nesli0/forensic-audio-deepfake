@@ -1,0 +1,14 @@
+# Python 3.10-3.12. Install matching torch/torchaudio CPU or CUDA wheels as needed.
+torch==2.9.1
+torchaudio==2.9.1
+librosa==0.11.0
+scipy==1.15.3
+scikit-learn==1.7.2
+numpy==2.2.6
+pandas==2.3.3
+matplotlib==3.10.8
+gradio==5.49.1
+PyYAML==6.0.3
+tqdm==4.67.3
+soundfile==0.13.1
+pytest==8.4.2

@@ -1,0 +1,29 @@
+# Local Python environments and tooling
+/.venv/
+/venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Datasets, pretrained models, and generated outputs
+/data/
+/checkpoints/
+/results/
+/external/
+*.pt
+*.pth
+*.safetensors
+*.flac
+*.wav
+*.mp3
+*.m4a
+
+# Local credentials and operating system files
+.env
+.env.*
+!.env.example
+kaggle.json
+.DS_Store
+Thumbs.db
