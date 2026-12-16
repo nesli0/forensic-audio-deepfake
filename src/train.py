@@ -160,8 +160,11 @@ def _run_epoch(
     model.train(training)
     labels, scores = [], []
     total_loss = torch.zeros((), device=device)
+    total_batches = len(loader)
+    report_every = max(1, (total_batches + 3) // 4)
+    stage = "Training" if training else "Validation"
     with torch.set_grad_enabled(training):
-        for batch in loader:
+        for batch_index, batch in enumerate(loader, start=1):
             target = batch["label"].to(device, dtype=torch.float32, non_blocking=True)
             features = batch["features"].to(device, non_blocking=True)
             if optimizer is not None:
@@ -176,6 +179,8 @@ def _run_epoch(
             total_loss += loss.detach() * len(target)
             labels.append(batch["label"])
             scores.append(logits.detach().float().cpu())
+            if batch_index == 1 or batch_index % report_every == 0 or batch_index == total_batches:
+                logging.info("%s: %d/%d batches complete", stage, batch_index, total_batches)
     metrics = binary_metrics(torch.cat(labels).numpy(), torch.cat(scores).numpy())
     return {"loss": float(total_loss.item() / len(loader.dataset)), **metrics}
 
@@ -218,7 +223,6 @@ def train(config: dict[str, Any], mode: str) -> list[dict[str, Any]]:
     }
     train_loader = DataLoader(train_data, shuffle=True, generator=torch.Generator().manual_seed(seed), **loader_settings)
     dev_loader = DataLoader(dev_data, generator=torch.Generator().manual_seed(seed), **loader_settings)
-    dev_loader = _dev_feature_loader(dev_data, dev_loader, config, device)
     model = ForensicAudioCNN.from_config(config).to(device)
     pos_weight = torch.tensor(weight, device=device) if settings["use_pos_weight"] else None
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
@@ -233,7 +237,11 @@ def train(config: dict[str, Any], mode: str) -> list[dict[str, Any]]:
     for epoch in range(1, settings["epochs"] + 1):
         started = perf_counter()
         train_data.set_epoch(epoch)
+        logging.info("Epoch %d/%d: training", epoch, settings["epochs"])
         train_metrics = _run_epoch(model, train_loader, criterion, device, scaler, optimizer)
+        logging.info("Epoch %d/%d: validating on clean development audio", epoch, settings["epochs"])
+        if epoch == 1:
+            dev_loader = _dev_feature_loader(dev_data, dev_loader, config, device)
         dev_metrics = _run_epoch(model, dev_loader, criterion, device, scaler)
         entry = {"epoch": epoch, "train": train_metrics, "dev": dev_metrics}
         history.append(entry)

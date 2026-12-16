@@ -99,6 +99,9 @@ def score_records(
                         prefetch_factor=1 if workers else None, pin_memory=device.type == "cuda")
     scores: dict[str, list[torch.Tensor]] = {key: [] for key in MODEL_NAMES}
     labels = []
+    total = len(data)
+    scored = 0
+    next_report = 1
     with torch.inference_mode():
         for batch in loader:
             labels.append(batch["label"])
@@ -108,6 +111,10 @@ def score_records(
             waveforms = batch["waveform"]
             for mini_batch in waveforms.split(config["evaluation"].get("baseline_batch_size", 16)):
                 scores["baseline"].append(baseline.score(mini_batch))
+            scored += len(batch["label"])
+            if scored >= next_report or scored == total:
+                print(f"  {scored:,}/{total:,} trials scored", flush=True)
+                next_report = (scored // 5000 + 1) * 5000
     trial_labels = torch.cat(labels).numpy().astype(np.int64)
     return trial_labels, {key: torch.cat(values).numpy().astype(np.float64) for key, values in scores.items()}
 
@@ -311,6 +318,7 @@ def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") ->
         {"name": options["wav2vec2_model"], "checkpoint_sha256": None,
          "checkpoint_version": options["wav2vec2_revision"]}
     )
+    print(f"Scoring clean development audio for calibration ({len(manifests['dev']):,} trials)", flush=True)
     dev_labels, dev_scores = score_records(manifests["dev"], config, "clean", models, baseline, device)
     calibration = {}
     for key, scores in dev_scores.items():
@@ -337,6 +345,7 @@ def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") ->
                          "trials": len(labels), **stats})
 
     settings = config["evaluation"]
+    print(f"Testing hypotheses with {settings['bootstrap_replicates']:,} bootstrap replicates", flush=True)
     hypotheses = test_hypotheses(
         manifests["eval"], all_labels["clean"], all_scores, calibration["model_a"]["threshold"],
         seed=config["seed"], replicates=settings["bootstrap_replicates"],
@@ -344,6 +353,7 @@ def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") ->
     )
     directory = Path(config["paths"]["results_dir"])
     directory.mkdir(parents=True, exist_ok=True)
+    print(f"Writing figures and metrics to {directory}", flush=True)
     make_figures(directory / "figures", all_scores, all_labels, rows, manifests["eval"][0], config)
     metrics = {"schema_version": 1, "baseline_backend": backend, "seed": config["seed"],
                "audio": config["audio"], "degradations": config["degradations"],
