@@ -37,7 +37,7 @@ from src.evaluate import test_hypotheses as compute_hypothesis_intervals
 from src.features import FeatureExtractor, WaveformPreprocessor, load_config
 from src.forensic_report import examine_audio, file_sha256, likelihood_ratio
 from src.models import ForensicAudioCNN, load_cnn_checkpoint
-from src.train import train
+from src.train import _dev_feature_loader, train
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -170,6 +170,28 @@ def test_both_training_modes_save_reloadable_checkpoints(tmp_path, small_protoco
         assert set(rows[0]["dev"]) == {"loss", "auc", "eer_percent"}
         assert load_cnn_checkpoint(checkpoint)[1]["mode"] == mode
         assert json.loads(history.read_text())["epochs"] == rows
+
+
+def test_clean_dev_cache_preserves_features_and_reuses_them(tmp_path, small_protocols, monkeypatch):
+    config = load_config()
+    config["training"]["dev_feature_cache_dir"] = str(tmp_path / "cache")
+    records = load_asvspoof_manifests(tmp_path)["dev"]
+    data = AudioDataset.from_config(records, config, include_waveform=False)
+    source = torch.utils.data.DataLoader(data, batch_size=2)
+    expected = list(source)
+    device = torch.device("cpu")
+    first = _dev_feature_loader(data, source, config, device)
+
+    def unexpected_decode(dataset, index):
+        pytest.fail("Reused development features should be loaded from the cache.")
+
+    monkeypatch.setattr(AudioDataset, "__getitem__", unexpected_decode)
+    second = _dev_feature_loader(data, source, config, device)
+    for actual in (list(first), list(second)):
+        assert len(actual) == len(expected)
+        for cached, original in zip(actual, expected):
+            assert torch.equal(cached["features"], original["features"])
+            assert torch.equal(cached["label"], original["label"])
 
 
 def test_paired_speaker_effects_hold_threshold_fixed():

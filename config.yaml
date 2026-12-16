@@ -56,6 +56,7 @@ training:
   weight_decay: 0.0001
   use_pos_weight: true
   device: auto
+  dev_feature_cache_dir: null
 
 paths:
   model_a_checkpoint: checkpoints/model_a_clean.pt

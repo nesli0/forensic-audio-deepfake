@@ -130,7 +130,9 @@ Open [the local Gradio app](http://127.0.0.1:7860), upload a recording or use th
 
 ## Run the notebook or the smoke tests
 
-Open [run_experiments.ipynb](notebooks/run_experiments.ipynb) in Colab or Kaggle. Set the checkout and dataset location in the first code cell. The notebook trains both models, runs the benchmark, and displays the training histories, comparison table, hypothesis intervals, and five figures. To open its outputs in Gradio, point `python app.py --config` at its generated `experiment_config.yaml`.
+Open [run_experiments.ipynb](notebooks/run_experiments.ipynb) in Colab or Kaggle. Set the checkout and dataset location in the first code cell if autodetection needs an override. Leave `INSTALL_REQUIREMENTS` enabled on a new runtime to install into an isolated Python environment. Model A training, Model B training, evaluation, and export have separate cells. Evaluation displays the histories, comparison table, hypothesis intervals, and five figures. On Kaggle the run defaults to `/kaggle/working/forensic-results`. Download `forensic-experiment.zip` before ending the session, or save a Kaggle version with the output files. [Kaggle Notebooks documentation](https://www.kaggle.com/docs/notebooks)
+
+The notebook recognizes the Kaggle mount at `/kaggle/input/datasets/awsaf49/asvpoof-2019-dataset/LA/LA`. Its default clean development cache uses about 2.4 GB of local disk for the full split. Both models reuse those features while scoring the full development split at every epoch. Set `CACHE_DEV_FEATURES = False` when disk space is limited. Full evaluation still scores 71,237 trials under each of six conditions.
 
 Run the tests from the repository root with the project environment active.
 

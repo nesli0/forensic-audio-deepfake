@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
 import random
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from time import perf_counter
 from typing import Any
 
 import numpy as np
@@ -21,6 +24,81 @@ from torch.utils.data import DataLoader
 from .dataset import AudioDataset, bce_pos_weight, load_asvspoof_manifests, select_training_records
 from .features import DEFAULT_CONFIG, load_config
 from .models import ForensicAudioCNN, resolve_device
+
+
+class _CachedDevFeatures:
+    """Read fixed development features from a memory-mapped array."""
+
+    def __init__(self, features: np.ndarray, dataset: AudioDataset) -> None:
+        self.features = features
+        self.records = dataset.records
+
+    def __len__(self) -> int:
+        return len(self.records)
+
+    def __getitem__(self, index: int) -> dict[str, torch.Tensor | int]:
+        return {"features": torch.from_numpy(self.features[index]), "label": self.records[index].label}
+
+
+def _dev_feature_loader(
+    dataset: AudioDataset, source: DataLoader, config: dict[str, Any], device: torch.device,
+) -> DataLoader:
+    """Build clean development features once and reuse them across epochs and models."""
+    cache_dir = config["training"].get("dev_feature_cache_dir")
+    if not cache_dir:
+        return source
+
+    settings = {key: config[key] for key in ("audio", "features", "seed")}
+    settings["versions"] = {name: version(name) for name in ("numpy", "scipy", "soundfile")}
+    fingerprint = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
+    for name in ("dataset.py", "degradations.py", "features.py"):
+        fingerprint.update(Path(__file__).with_name(name).read_bytes())
+    for record in dataset.records:
+        stat = record.path.stat()
+        identity = [str(record.path), record.utterance_id, record.label, stat.st_size, stat.st_mtime_ns]
+        fingerprint.update(json.dumps(identity).encode())
+
+    path = Path(cache_dir) / f"dev-{fingerprint.hexdigest()[:32]}.npy"
+    try:
+        features = np.load(path, mmap_mode="c")
+    except (OSError, ValueError):
+        features = None
+    if features is None or features.ndim != 4 or len(features) != len(dataset) or features.dtype != np.float32:
+        features = None
+        logging.info("Preparing clean development features in %s", path.parent)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=path.parent, delete=False) as temporary:
+            staging = Path(temporary.name)
+        mapped = None
+        try:
+            offset = 0
+            for batch in source:
+                values = batch["features"].numpy()
+                if mapped is None:
+                    mapped = np.lib.format.open_memmap(
+                        staging, mode="w+", dtype=np.float32, shape=(len(dataset), *values.shape[1:]),
+                    )
+                mapped[offset : offset + len(values)] = values
+                offset += len(values)
+            if mapped is None or offset != len(dataset):
+                raise RuntimeError("Development feature cache did not receive the full split.")
+            mapped.flush()
+            mapped = None
+            try:
+                staging.replace(path)
+            except PermissionError:
+                if not path.is_file():
+                    raise
+        finally:
+            del mapped
+            staging.unlink(missing_ok=True)
+        features = np.load(path, mmap_mode="c")
+    else:
+        logging.info("Reusing cached clean development features")
+    return DataLoader(
+        _CachedDevFeatures(features, dataset), batch_size=source.batch_size,
+        pin_memory=device.type == "cuda", generator=source.generator,
+    )
 
 
 def seed_everything(seed: int, deterministic: bool) -> None:
@@ -131,6 +209,7 @@ def train(config: dict[str, Any], mode: str) -> list[dict[str, Any]]:
     }
     train_loader = DataLoader(train_data, shuffle=True, generator=torch.Generator().manual_seed(seed), **loader_settings)
     dev_loader = DataLoader(dev_data, generator=torch.Generator().manual_seed(seed), **loader_settings)
+    dev_loader = _dev_feature_loader(dev_data, dev_loader, config, device)
     model = ForensicAudioCNN.from_config(config).to(device)
     pos_weight = torch.tensor(weight, device=device) if settings["use_pos_weight"] else None
     criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
@@ -143,12 +222,14 @@ def train(config: dict[str, Any], mode: str) -> list[dict[str, Any]]:
     history = []
     logging.info("mode=%s device=%s train=%d dev=%d pos_weight=%s", mode, device, len(train_data), len(dev_data), pos_weight)
     for epoch in range(1, settings["epochs"] + 1):
+        started = perf_counter()
         train_data.set_epoch(epoch)
         train_metrics = _run_epoch(model, train_loader, criterion, device, scaler, optimizer)
         dev_metrics = _run_epoch(model, dev_loader, criterion, device, scaler)
         entry = {"epoch": epoch, "train": train_metrics, "dev": dev_metrics}
         history.append(entry)
         logging.info("%s", json.dumps(entry))
+        logging.info("Epoch %d/%d took %.1f seconds", epoch, settings["epochs"], perf_counter() - started)
         rank = (dev_metrics["eer_percent"], dev_metrics["loss"])
         if rank < best:
             best = rank
