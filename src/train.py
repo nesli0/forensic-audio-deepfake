@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import random
+import sys
 from importlib.metadata import version
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -48,22 +49,26 @@ def _dev_feature_loader(
     if not cache_dir:
         return source
 
+    count = len(dataset)
+    logging.info("Checking clean development feature cache for %d trials", count)
     settings = {key: config[key] for key in ("audio", "features", "seed")}
     settings["versions"] = {name: version(name) for name in ("numpy", "scipy", "soundfile")}
     fingerprint = hashlib.sha256(json.dumps(settings, sort_keys=True).encode())
     for name in ("dataset.py", "degradations.py", "features.py"):
         fingerprint.update(Path(__file__).with_name(name).read_bytes())
-    for record in dataset.records:
+    for index, record in enumerate(dataset.records, start=1):
         stat = record.path.stat()
         identity = [str(record.path), record.utterance_id, record.label, stat.st_size, stat.st_mtime_ns]
         fingerprint.update(json.dumps(identity).encode())
+        if index % 2000 == 0 or index == count:
+            logging.info("Checked %d/%d development audio files", index, count)
 
     path = Path(cache_dir) / f"dev-{fingerprint.hexdigest()[:32]}.npy"
     try:
         features = np.load(path, mmap_mode="c")
     except (OSError, ValueError):
         features = None
-    if features is None or features.ndim != 4 or len(features) != len(dataset) or features.dtype != np.float32:
+    if features is None or features.ndim != 4 or len(features) != count or features.dtype != np.float32:
         features = None
         logging.info("Preparing clean development features in %s", path.parent)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -72,15 +77,19 @@ def _dev_feature_loader(
         mapped = None
         try:
             offset = 0
+            next_report = 2000
             for batch in source:
                 values = batch["features"].numpy()
                 if mapped is None:
                     mapped = np.lib.format.open_memmap(
-                        staging, mode="w+", dtype=np.float32, shape=(len(dataset), *values.shape[1:]),
+                        staging, mode="w+", dtype=np.float32, shape=(count, *values.shape[1:]),
                     )
                 mapped[offset : offset + len(values)] = values
                 offset += len(values)
-            if mapped is None or offset != len(dataset):
+                if offset >= next_report or offset == count:
+                    logging.info("Prepared features for %d/%d development trials", offset, count)
+                    next_report = offset + 2000
+            if mapped is None or offset != count:
                 raise RuntimeError("Development feature cache did not receive the full split.")
             mapped.flush()
             mapped = None
@@ -251,7 +260,7 @@ def main() -> None:
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"))
     parser.add_argument("--balanced-train", action=argparse.BooleanOptionalAction, default=None)
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stdout)
     config = load_config(args.config)
     if args.dataset_root is not None:
         config["dataset"]["root"] = str(args.dataset_root)
