@@ -87,17 +87,19 @@ def fit_lr_calibration(labels: ArrayLike, scores: ArrayLike, seed: int) -> dict[
 
 def score_records(
     records: Sequence[AudioRecord], config: Mapping[str, Any], condition: str,
-    models: Mapping[str, ForensicAudioCNN], baseline: AASISTBaseline | Wav2Vec2Baseline,
+    models: Mapping[str, ForensicAudioCNN], baseline: AASISTBaseline | Wav2Vec2Baseline | None,
     device: torch.device,
 ) -> tuple[IntArray, dict[str, FloatArray]]:
-    """Score the same ordered trials and channel realizations for all three models."""
+    """Score ordered trials and shared channel realizations for the selected models."""
     workers = config["training"]["num_workers"]
     # WAV and feature tensors share worker memory, so limit outstanding batches.
     batch_size = config["evaluation"]["batch_size"]
-    data = AudioDataset.from_config(records, config, condition=condition)
+    data = AudioDataset.from_config(records, config, condition=condition, include_waveform=baseline is not None)
     loader = DataLoader(data, batch_size=batch_size, num_workers=workers,
                         prefetch_factor=1 if workers else None, pin_memory=device.type == "cuda")
-    scores: dict[str, list[torch.Tensor]] = {key: [] for key in MODEL_NAMES}
+    scores: dict[str, list[torch.Tensor]] = {key: [] for key in models}
+    if baseline is not None:
+        scores["baseline"] = []
     labels = []
     total = len(data)
     scored = 0
@@ -108,9 +110,10 @@ def score_records(
             features = batch["features"].to(device, non_blocking=True)
             for key, model in models.items():
                 scores[key].append(model(features).float().cpu())
-            waveforms = batch["waveform"]
-            for mini_batch in waveforms.split(config["evaluation"].get("baseline_batch_size", 16)):
-                scores["baseline"].append(baseline.score(mini_batch))
+            if baseline is not None:
+                waveforms = batch["waveform"]
+                for mini_batch in waveforms.split(config["evaluation"].get("baseline_batch_size", 16)):
+                    scores["baseline"].append(baseline.score(mini_batch))
             scored += len(batch["label"])
             if scored >= next_report or scored == total:
                 print(f"  {scored:,}/{total:,} trials scored", flush=True)
@@ -281,7 +284,9 @@ def make_figures(
         _save_figure(fig, directory, "spectrogram_clean_vs_telephony")
 
 
-def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") -> dict[str, Any]:
+def evaluate(
+    config: dict[str, Any], backend: str, device_name: str = "auto", *, calibration_only: bool = False,
+) -> dict[str, Any]:
     """Fit clean-dev operating points, evaluate held-out trials, and export artifacts."""
     seed_everything(config["seed"], config["deterministic"])
     device = resolve_device(device_name)
@@ -289,7 +294,8 @@ def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") ->
     required = {"clean", "bandpass_8khz", "mulaw", "noise_10db", "short_2s", "full_telephony"}
     if len(conditions) != len(required) or set(conditions) != required:
         raise ValueError("Evaluation conditions must contain each of the six ASVspoof channel conditions once.")
-    manifests = load_asvspoof_manifests(config["dataset"]["root"])
+    audio_splits = ("dev",) if calibration_only else ("train", "dev", "eval")
+    manifests = load_asvspoof_manifests(config["dataset"]["root"], audio_splits=audio_splits)
     models = {}
     metadata = {}
     for key, mode in (("model_a", "clean"), ("model_b", "augmented")):
@@ -309,15 +315,17 @@ def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") ->
         metadata[key] = {"name": MODEL_NAMES[key], "checkpoint_sha256": checkpoint_hash,
                          "checkpoint_version": f"format {checkpoint['format_version']}, epoch {checkpoint['epoch']}"}
 
-    baseline = load_baseline(config, backend, device)
-    options = config["baseline"]
-    metadata["baseline"] = (
-        {"name": "AASIST", "checkpoint_sha256": file_sha256(options["aasist_checkpoint"]),
-         "checkpoint_version": Path(options["aasist_checkpoint"]).name}
-        if backend == "aasist" else
-        {"name": options["wav2vec2_model"], "checkpoint_sha256": None,
-         "checkpoint_version": options["wav2vec2_revision"]}
-    )
+    baseline = None
+    if not calibration_only:
+        baseline = load_baseline(config, backend, device)
+        options = config["baseline"]
+        metadata["baseline"] = (
+            {"name": "AASIST", "checkpoint_sha256": file_sha256(options["aasist_checkpoint"]),
+             "checkpoint_version": Path(options["aasist_checkpoint"]).name}
+            if backend == "aasist" else
+            {"name": options["wav2vec2_model"], "checkpoint_sha256": None,
+             "checkpoint_version": options["wav2vec2_revision"]}
+        )
     print(f"Scoring clean development audio for calibration ({len(manifests['dev']):,} trials)", flush=True)
     dev_labels, dev_scores = score_records(manifests["dev"], config, "clean", models, baseline, device)
     calibration = {}
@@ -327,6 +335,16 @@ def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") ->
         stats["cllr"] = calibration_cost(dev_labels, scores, lr_calibration)
         calibration[key] = {"threshold": stats["threshold_clean"], "dev_metrics": stats, "model": metadata[key],
                             "lr_calibration": lr_calibration}
+
+    directory = Path(config["paths"]["results_dir"])
+    directory.mkdir(parents=True, exist_ok=True)
+    calibration_payload = {"schema_version": 1, "models": calibration}
+    (directory / "calibration.json").write_text(
+        json.dumps(calibration_payload, indent=2, allow_nan=False) + "\n", encoding="utf-8",
+    )
+    print(f"Calibration saved: {directory / 'calibration.json'}", flush=True)
+    if calibration_only:
+        return calibration_payload
 
     custom = load_custom_phone_manifest(config["dataset"]["custom_phone_root"])
     trials = [(condition, manifests["eval"]) for condition in conditions]
@@ -351,17 +369,12 @@ def evaluate(config: dict[str, Any], backend: str, device_name: str = "auto") ->
         seed=config["seed"], replicates=settings["bootstrap_replicates"],
         level=settings["confidence_level"], substantial_pp=settings["h1_min_eer_increase_pp"],
     )
-    directory = Path(config["paths"]["results_dir"])
-    directory.mkdir(parents=True, exist_ok=True)
     print(f"Writing figures and metrics to {directory}", flush=True)
     make_figures(directory / "figures", all_scores, all_labels, rows, manifests["eval"][0], config)
     metrics = {"schema_version": 1, "baseline_backend": backend, "seed": config["seed"],
                "audio": config["audio"], "degradations": config["degradations"],
                "calibration": calibration, "hypotheses": hypotheses, "conditions": rows}
-    for filename, payload in (
-        ("metrics.json", metrics), ("calibration.json", {"schema_version": 1, "models": calibration}),
-    ):
-        (directory / filename).write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    (directory / "metrics.json").write_text(json.dumps(metrics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
     with (directory / "summary_table.csv").open("w", newline="", encoding="utf-8") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=list(rows[0]))
         writer.writeheader()
@@ -376,11 +389,12 @@ def main() -> None:
     parser.add_argument("--dataset-root", type=Path)
     parser.add_argument("--baseline", choices=("aasist", "wav2vec2"), default="aasist")
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--calibration-only", action="store_true", help="Calibrate the two saved CNNs on the clean development split for the Gradio app.")
     args = parser.parse_args()
     config = load_config(args.config)
     if args.dataset_root is not None:
         config["dataset"]["root"] = str(args.dataset_root)
-    evaluate(config, args.baseline, args.device)
+    evaluate(config, args.baseline, args.device, calibration_only=args.calibration_only)
 
 
 if __name__ == "__main__":

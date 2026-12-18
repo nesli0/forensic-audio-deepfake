@@ -63,8 +63,10 @@ def _read_protocol(path: Path, audio_dir: Path, split: OfficialSplit) -> tuple[A
     return tuple(records)
 
 
-def load_asvspoof_manifests(root: str | Path) -> dict[OfficialSplit, tuple[AudioRecord, ...]]:
-    """Load the three labeled LA protocols and reject speaker or utterance overlap."""
+def load_asvspoof_manifests(
+    root: str | Path, *, audio_splits: tuple[OfficialSplit, ...] = ("train", "dev", "eval"),
+) -> dict[OfficialSplit, tuple[AudioRecord, ...]]:
+    """Load all official protocols, requiring audio directories for the selected splits."""
     root = Path(root).expanduser().resolve()
     protocol_folder = "ASVspoof2019_LA_cm_protocols"
     candidates = (root, root / "LA", root / "LA" / "LA")
@@ -76,7 +78,7 @@ def load_asvspoof_manifests(root: str | Path) -> dict[OfficialSplit, tuple[Audio
     for split, filename in PROTOCOLS.items():
         protocol_path = la_root / protocol_folder / filename
         audio_dir = la_root / f"ASVspoof2019_LA_{split}" / "flac"
-        if not protocol_path.is_file() or not audio_dir.is_dir():
+        if not protocol_path.is_file() or (split in audio_splits and not audio_dir.is_dir()):
             raise FileNotFoundError(f"The official {split} split requires {protocol_path} and {audio_dir}.")
         manifests[split] = _read_protocol(protocol_path, audio_dir, split)
 

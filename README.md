@@ -120,9 +120,10 @@ The examination command verifies the checkpoint against its saved calibration, t
 
 ## Compare models in the Gradio app
 
-Train both CNNs and run evaluation first so the checkpoints and `calibration.json` are available. Start the app using the same run configuration.
+Train both CNNs or restore their checkpoints from a previous experiment. The app also requires `results/calibration.json`. Full evaluation produces this file, or it can be generated independently using the official train/dev/eval protocol files and only the clean development audio. Start the app using the same run configuration.
 
 ```bash
+python -m src.evaluate --calibration-only
 python app.py
 ```
 

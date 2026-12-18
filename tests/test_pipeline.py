@@ -30,6 +30,7 @@ from src.degradations import (
 from src.evaluate import (
     calibration_cost,
     error_rates,
+    evaluate,
     fit_lr_calibration,
     summarize_scores,
 )
@@ -261,6 +262,27 @@ def test_forensic_report_checks_checkpoint_and_records_chain_of_custody(tmp_path
     assert "investigative lead, not standalone proof" in markdown.read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="Checkpoint hash"):
         examine_audio(audio, config["paths"]["model_b_checkpoint"], models["model_a"], tmp_path, device="cpu")
+
+
+def test_calibration_only_uses_saved_cnns_and_clean_dev(tmp_path, small_protocols, calibrated_models, monkeypatch):
+    from app import AudioComparison
+
+    config, _, audio = calibrated_models
+    config["dataset"]["root"] = str(tmp_path)
+    config["training"]["num_workers"] = 0
+    for split in ("train", "eval"):
+        (tmp_path / f"ASVspoof2019_LA_{split}").rename(tmp_path / f"unavailable_{split}")
+
+    def fail_baseline(*args, **kwargs):
+        pytest.fail("CNN-only calibration must not load the baseline.")
+
+    monkeypatch.setattr("src.evaluate.load_baseline", fail_baseline)
+    result = evaluate(config, "aasist", "cpu", calibration_only=True)
+    assert set(result["models"]) == {"model_a", "model_b"}
+    assert json.loads((tmp_path / "calibration.json").read_text()) == result
+    assert not (tmp_path / "metrics.json").exists()
+    rows, _, reports = AudioComparison(config, "cpu").analyze(audio, simulate=False)
+    assert len(rows) == 4 and len(reports) == 4
 
 
 def test_gradio_comparison_scores_both_models_and_builds_ui(calibrated_models):
