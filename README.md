@@ -129,6 +129,17 @@ python app.py
 
 Open [the local Gradio app](http://127.0.0.1:7860), upload a recording or use the microphone, and select **Analyze recording**. The telephone switch applies the same simulated signal to both models. The comparison shows raw spoof scores, each model's clean threshold, and calibrated LR. The spectrogram reflects the analyzed waveform, and each model produces a downloadable Markdown and JSON report. The report hash covers the file received by the app.
 
+### Verified local calibration
+
+The recovered eight-epoch checkpoints from the balanced 4,000-trial Kaggle experiment were calibrated locally on all 24,844 official clean development trials. The generated `results/calibration.json` records each checkpoint's SHA-256 hash and fitted likelihood-ratio parameters.
+
+| Model | Development EER (%) | Development ROC-AUC | Clean decision threshold |
+| --- | ---: | ---: | ---: |
+| A | 0.031396 | 0.99999961 | -0.272146 |
+| B | 1.452119 | 0.99924096 | 1.903802 |
+
+Both checkpoints and the generated calibration passed a local Gradio integration check with one genuine and one spoof recording from the official development set. Uploads, clean and simulated telephone analyses, plots, and Markdown/JSON report downloads all succeeded. The development metrics above describe calibration data. Held-out generalization is measured separately by the full evaluation suite.
+
 ## Run the notebook or the smoke tests
 
 Open [run_experiments.ipynb](notebooks/run_experiments.ipynb) in Colab or Kaggle. Set the checkout and dataset location in the first code cell if autodetection needs an override. Leave `INSTALL_REQUIREMENTS` enabled on a new runtime to install into an isolated Python environment. Model A training, Model B training, evaluation, and export have separate cells. Evaluation displays the histories, comparison table, hypothesis intervals, and five figures. On Kaggle the run defaults to `/kaggle/working/forensic-results`. Download `forensic-experiment.zip` before ending the session, or save a Kaggle version with the output files. [Kaggle Notebooks documentation](https://www.kaggle.com/docs/notebooks)
