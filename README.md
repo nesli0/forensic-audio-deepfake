@@ -118,6 +118,31 @@ Each model's operating threshold and likelihood-ratio calibrator are fitted on c
 
 The examination command verifies the checkpoint against its saved calibration, then writes Markdown and JSON under `results/reports/`. The recording path above is an example. Use `--condition full_telephony` to examine the same recording after channel simulation.
 
+### Exploratory multi-window comparison
+
+```bash
+python -m src.window_analysis --per-class 800 --device cpu
+```
+
+This pilot compares the existing center crop against the mean logit across overlapping four-second windows with two-second strides. The center and final windows are included. It also compares the fixed clean-score threshold with a threshold calibrated specifically for the known telephone condition. It uses speaker-disjoint subsets of the official development set, each with 800 genuine and 800 spoof recordings, to fit the thresholds and likelihood-ratio mappings and to score clean and full telephony audio. Models remain frozen. The original checkpoint selection used the full development set, so this is an exploratory comparison. Independent validation requires the official evaluation split. The pilot writes `results/window_analysis_pilot.json` and does not replace the app's calibration.
+
+For an independent check, prepare a JSON manifest with an `utterance_ids` array of preselected official evaluation utterance IDs, and make their audio files available under the configured dataset root. Use the same frozen checkpoints and pilot calibration:
+
+```bash
+python -m src.window_analysis --eval-subset results/window_eval_subset.json --calibration-pilot results/window_analysis_pilot.json --output results/window_analysis_independent.json
+```
+
+The independent check evaluates both methods on the same audio, verifies checkpoint and scoring configuration identity, and reports EER, AUC, false alarms and misses at the development-calibrated thresholds. The paired speaker bootstrap estimates the reduction in balanced error rate when switching from the clean threshold to the known telephone threshold. Balanced error is the mean of false alarm and miss rates. Threshold changes can shift those rates without affecting EER or AUC. The official full-evaluation benchmark retains the fixed clean operating threshold.
+
+An independent exploratory run used 2,162 official evaluation recordings (212 genuine, 1,950 spoof, 67 speakers), selected before scoring from four 32 MiB archive ranges, one in each archive-offset quarter (seed 2026). Of these, 426 recordings needed multiple windows. The measured full-telephony outcomes were:
+
+| Model | Center EER (%) | Multi-window EER (%) | Center balanced error with clean threshold (%) | Center balanced error with telephone threshold (%) |
+| --- | ---: | ---: | ---: | ---: |
+| A | 27.54 | 26.89 | 49.97 | 29.63 |
+| B | 26.42 | 26.42 | 26.14 | 26.94 |
+
+Model A's threshold adjustment reduced balanced error by 20.34 percentage points (paired speaker-bootstrap 95% interval: 16.21 to 24.42). Its missed-spoof rate fell from 99.95% to 19.64%, while genuine false alarms increased from 0% to 39.62%. Model B's balanced error change was inconclusive (improvement interval: -2.82 to 0.96 percentage points). These subset results motivate further evaluation of channel-specific operating points. Multi-window averaging yielded only a small EER change, and the app retains its original inference and calibration settings.
+
 ## Compare models in the Gradio app
 
 Train both CNNs or restore their checkpoints from a previous experiment. The app also requires `results/calibration.json`. Full evaluation produces this file, or it can be generated independently using the official train/dev/eval protocol files and only the clean development audio. Start the app using the same run configuration.

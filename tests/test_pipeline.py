@@ -39,6 +39,7 @@ from src.features import FeatureExtractor, WaveformPreprocessor, load_config
 from src.forensic_report import examine_audio, file_sha256, likelihood_ratio
 from src.models import ForensicAudioCNN, load_cnn_checkpoint
 from src.train import _dev_feature_loader, train
+from src.window_analysis import load_models_and_metadata, pilot_records, run_independent_check, score_methods, window_starts
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -283,6 +284,59 @@ def test_calibration_only_uses_saved_cnns_and_clean_dev(tmp_path, small_protocol
     assert not (tmp_path / "metrics.json").exists()
     rows, _, reports = AudioComparison(config, "cpu").analyze(audio, simulate=False)
     assert len(rows) == 4 and len(reports) == 4
+
+
+def test_multi_window_covers_recording_and_preserves_center():
+    assert window_starts(3, 4, 2) == (0,)
+    assert window_starts(4, 4, 2) == (0,)
+    assert window_starts(11, 4, 2) == (0, 2, 3, 4, 6, 7)
+    records = tuple(
+        AudioRecord(f"trial_{speaker}_{label}", f"speaker_{speaker}", "-", Path("unused"), label, "dev")
+        for speaker in range(4) for label in (0, 1)
+    )
+    calibration, comparison = pilot_records(records, 2, seed=2026)
+    assert {record.speaker_id for record in calibration}.isdisjoint(
+        record.speaker_id for record in comparison
+    )
+    assert len(calibration) == len(comparison) == 4
+
+
+def test_multi_window_short_audio_matches_original_center(tmp_path, small_protocols, calibrated_models):
+    config, _, _ = calibrated_models
+    records = load_asvspoof_manifests(tmp_path)["dev"]
+    model, _ = load_cnn_checkpoint(config["paths"]["model_a_checkpoint"])
+    models = {"model_a": model}
+    labels, scores, count = score_methods(records, config, models, "full_telephony", torch.device("cpu"))
+    assert count == 0
+    np.testing.assert_array_equal(labels, [record.label for record in records])
+    np.testing.assert_allclose(scores["model_a"]["center"], scores["model_a"]["multi"])
+    dataset = AudioDataset.from_config(records, config, condition="full_telephony", include_waveform=False)
+    features = torch.stack([sample["features"] for sample in dataset])
+    with torch.inference_mode():
+        original = model(features).numpy()
+    np.testing.assert_allclose(scores["model_a"]["center"], original, rtol=1e-5, atol=1e-6)
+
+
+def test_independent_window_check_requires_matching_calibration(tmp_path, small_protocols, calibrated_models):
+    config, _, _ = calibrated_models
+    config["dataset"]["root"] = str(tmp_path)
+    config["evaluation"]["bootstrap_replicates"] = 20
+    _, identity = load_models_and_metadata(config, torch.device("cpu"))
+    calibration = {
+        key: {method: {"threshold": 0.0} for method in ("center", "multi")}
+        for key in ("model_a", "model_b")
+    }
+    pilot = tmp_path / "pilot.json"
+    pilot.write_text(json.dumps({**identity, "calibration": calibration, "telephone_calibration": calibration}))
+    subset = tmp_path / "subset.json"
+    subset.write_text(json.dumps({"utterance_ids": ["eval_0", "eval_1", "eval_2"]}))
+    results = run_independent_check(config, subset, pilot, "cpu")
+    assert (results["trials"], results["genuine"], results["spoof"]) == (3, 1, 2)
+    assert results["threshold_improvement"]["model_a"]["difference_pp"] == 0
+    assert results["threshold_improvement"]["model_a"]["valid_replicates"] == 20
+    pilot.write_text(json.dumps({"calibration": calibration}))
+    with pytest.raises(ValueError, match="Pilot calibration does not match"):
+        run_independent_check(config, subset, pilot, "cpu")
 
 
 def test_gradio_comparison_scores_both_models_and_builds_ui(calibrated_models):
