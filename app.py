@@ -27,11 +27,17 @@ from src.forensic_report import (
     likelihood_ratio,
     write_forensic_report,
 )
-from src.models import ForensicAudioCNN, load_cnn_checkpoint, resolve_device
+from src.models import MODEL_MODES, load_cnn_checkpoint, resolve_device
+
+MODEL_LABELS = {
+    "model_a": "Model A · Clean",
+    "model_b": "Model B · Telephone",
+    "model_c": "Model C · RawBoost",
+}
 
 
 class AudioComparison:
-    """Load verified checkpoints once and apply the same waveform to both detectors."""
+    """Load verified checkpoints once and apply the same waveform to all detectors."""
 
     def __init__(self, config: Mapping[str, Any], device_name: str = "auto") -> None:
         self.device = resolve_device(device_name)
@@ -43,8 +49,10 @@ class AudioComparison:
         if artifact.get("schema_version") != 1:
             raise ValueError("Unsupported calibration format. Run evaluation again.")
         self.calibration = artifact["models"]
-        self.models: dict[str, ForensicAudioCNN] = {}
-        for key, mode in (("model_a", "clean"), ("model_b", "augmented")):
+        self.models: dict[str, torch.nn.Module] = {}
+        for key, mode in MODEL_MODES.items():
+            if key not in self.calibration:
+                raise ValueError(f"Calibration is missing {key}. Run evaluation again.")
             checkpoint_path = Path(paths[f"{key}_checkpoint"])
             expected_hash = self.calibration[key]["model"]["checkpoint_sha256"]
             if file_sha256(checkpoint_path) != expected_hash:
@@ -77,7 +85,7 @@ class AudioComparison:
 
     @torch.inference_mode()
     def analyze(self, audio_path: str | Path, simulate: bool) -> tuple[list[list[str]], Figure, list[str]]:
-        """Compare both models and create separate Markdown/JSON logs."""
+        """Compare all models and create separate Markdown/JSON logs."""
         path = Path(audio_path)
         digest = file_sha256(path)
         condition = "full_telephony" if simulate else "clean"
@@ -126,9 +134,10 @@ def build_app(comparison: AudioComparison) -> gr.Blocks:
                 analyze_button = gr.Button("Analyze recording", variant="primary")
                 reports = gr.File(label="Download examination reports", file_count="multiple", interactive=False)
             with gr.Column(scale=3, min_width=360):
+                headers = ["Measurement", *(MODEL_LABELS[key] for key in comparison.models)]
                 comparison_table = gr.Dataframe(
-                    headers=["Measurement", "Model A · Clean", "Model B · Augmented"],
-                    datatype=["str", "str", "str"], interactive=False, label="Model comparison",
+                    headers=headers,
+                    datatype=["str"] * len(headers), interactive=False, label="Model comparison",
                 )
                 spectrogram = gr.Plot(label="Analyzed spectrogram")
                 gr.Markdown(CAUTION)

@@ -10,13 +10,30 @@ from typing import Any, Mapping
 
 import torch
 from torch import nn
-from torch.nn.functional import pad
 from torch.utils.data import DataLoader
 
 from .dataset import AudioDataset, load_asvspoof_manifests
-from .features import DEFAULT_CONFIG, load_config
+from .features import DEFAULT_CONFIG, WaveformPreprocessor, load_config
 from .models import resolve_device
 from .train import binary_metrics
+
+AASIST_NUM_SAMPLES = 64600
+
+
+def baseline_preprocessor(config: Mapping[str, Any], backend: str) -> WaveformPreprocessor:
+    """Build the waveform preprocessor expected by the chosen baseline backend."""
+    normal = WaveformPreprocessor.from_config(config)
+    if backend == "aasist":
+        return WaveformPreprocessor(
+            sample_rate=normal.sample_rate,
+            duration_seconds=AASIST_NUM_SAMPLES / normal.sample_rate,
+            crop="start",
+            channel=normal.channel,
+            pad="repeat",
+        )
+    if backend == "wav2vec2":
+        return normal
+    raise ValueError(f"Unknown baseline backend {backend!r}.")
 
 
 class AASISTBaseline:
@@ -30,9 +47,10 @@ class AASISTBaseline:
     @torch.inference_mode()
     def score(self, waveforms: torch.Tensor) -> torch.Tensor:
         """Return the negative upstream bona fide logit for each input."""
-        waveforms = waveforms[:, : self.num_samples]
-        # Preserve the shared channel condition, including the silence after short clips.
-        waveforms = pad(waveforms, (0, self.num_samples - waveforms.shape[-1]))
+        if waveforms.ndim != 2 or waveforms.shape[-1] != self.num_samples:
+            raise ValueError(
+                f"AASIST requires 2-D waveform batches of length {self.num_samples}, got {tuple(waveforms.shape)}."
+            )
         _, logits = self.model(waveforms.to(self.device))
         return -logits[:, 1].float().cpu()
 
@@ -120,17 +138,21 @@ def main() -> None:
     if args.condition not in config["evaluation"]["conditions"]:
         parser.error(f"Unknown evaluation condition {args.condition!r}.")
     manifests = load_asvspoof_manifests(args.dataset_root or config["dataset"]["root"])
-    data = AudioDataset.from_config(manifests[args.split], config, condition=args.condition, include_features=False)
+    prep = baseline_preprocessor(config, args.backend)
+    data = AudioDataset.from_config(
+        manifests[args.split], config, condition=args.condition,
+        include_features=False, include_waveform=False, baseline_preprocessor=prep,
+    )
     baseline = load_baseline(config, args.backend, resolve_device(args.device))
     workers = config["training"]["num_workers"]
     loader = DataLoader(
-        data, batch_size=config["evaluation"]["batch_size"], num_workers=workers,
+        data, batch_size=config["evaluation"].get("baseline_batch_size", 16), num_workers=workers,
         prefetch_factor=1 if workers else None,
     )
     labels, scores = [], []
     for batch in loader:
         labels.append(batch["label"])
-        scores.append(baseline.score(batch["waveform"]))
+        scores.append(baseline.score(batch["baseline_waveform"]))
     metrics = binary_metrics(torch.cat(labels).numpy(), torch.cat(scores).numpy())
     print(json.dumps({"baseline": args.backend, "split": args.split, "condition": args.condition, **metrics}, indent=2))
 

@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Mapping
 
 import numpy as np
+import soundfile as sf
 from numpy.typing import ArrayLike, NDArray
 from scipy import fft, signal
 
+from .rawboost import rawboost
+
 Waveform = NDArray[np.float32]
 DEGRADED_CONDITIONS = ("bandpass_8khz", "mulaw", "noise_10db", "short_2s", "full_telephony")
+AUGMENTATION_CONDITIONS = (*DEGRADED_CONDITIONS, "mp3")
 
 
 def mono_waveform(waveform: ArrayLike) -> Waveform:
@@ -117,14 +122,17 @@ def crop_waveform(
     crop: str = "center",
     rng: np.random.Generator | None = None,
 ) -> Waveform:
-    """Take a centered or seeded random window, retaining shorter inputs as-is."""
-    if length <= 0 or crop not in {"center", "random"}:
-        raise ValueError("Use a positive crop length and a center or random crop.")
+    """Take a starting, centered, or seeded random window, retaining shorter inputs as-is."""
+    if length <= 0 or crop not in {"start", "center", "random"}:
+        raise ValueError("Use a positive crop length and a start, center, or random crop.")
     slack = len(waveform) - length
     if slack <= 0:
         return waveform
-    start = slack // 2
-    if crop == "random":
+    if crop == "start":
+        start = 0
+    elif crop == "center":
+        start = slack // 2
+    else:
         rng = np.random.default_rng(0) if rng is None else rng
         start = int(rng.integers(slack + 1))
     return waveform[start : start + length]
@@ -165,6 +173,65 @@ def full_telephony(
     return resample_waveform(noisy, telephone_rate, sample_rate)[: len(samples)]
 
 
+def _ensure_mp3_support(sample_rate: int) -> None:
+    """Verify at build time that libsndfile supports in-memory MP3 encode and decode."""
+    if "MP3" not in sf.available_formats():
+        raise RuntimeError(
+            "MP3 augmentation requires libsndfile with MP3 support, which is unavailable in this environment."
+        )
+    try:
+        probe = np.zeros(min(max(sample_rate // 10, 1152), 4096), dtype=np.float32)
+        buffer = io.BytesIO()
+        sf.write(buffer, probe, sample_rate, format="MP3", compression_level=0.5)
+        buffer.seek(0)
+        sf.read(buffer, dtype="float32")
+    except (sf.LibsndfileError, TypeError, ValueError, RuntimeError) as error:
+        raise RuntimeError(
+            f"MP3 augmentation requires working libsndfile MP3 support at {sample_rate} Hz: {error}"
+        ) from error
+
+
+def mp3_codec(
+    waveform: ArrayLike,
+    sample_rate: int = 16000,
+    *,
+    compression_level: float = 0.5,
+) -> Waveform:
+    """Encode and decode mono audio in memory through MP3 compression."""
+    if sample_rate <= 0:
+        raise ValueError("Sample rate must be positive.")
+    if (
+        isinstance(compression_level, bool)
+        or not np.isfinite(compression_level)
+        or not 0.0 <= float(compression_level) <= 1.0
+    ):
+        raise ValueError("MP3 compression_level must be finite and in [0, 1].")
+    samples = mono_waveform(waveform)
+    peak = float(np.max(np.abs(samples)))
+    scale = 0.99 / peak if peak > 0.99 else 1.0
+    to_encode = (samples * scale).astype(np.float32, copy=False) if scale != 1.0 else samples
+    buffer = io.BytesIO()
+    try:
+        sf.write(buffer, to_encode, sample_rate, format="MP3", compression_level=float(compression_level))
+        buffer.seek(0)
+        decoded, _ = sf.read(buffer, dtype="float32", always_2d=False)
+    except sf.LibsndfileError as error:
+        raise RuntimeError(f"libsndfile failed during in-memory MP3 encode/decode: {error}") from error
+    decoded = np.asarray(decoded, dtype=np.float32)
+    if decoded.ndim == 2:
+        decoded = decoded.mean(axis=1, dtype=np.float32)
+    if scale != 1.0:
+        decoded = (decoded / scale).astype(np.float32)
+    target_len = len(samples)
+    if len(decoded) > target_len:
+        decoded = decoded[:target_len]
+    elif len(decoded) < target_len:
+        decoded = np.pad(decoded, (0, target_len - len(decoded)))
+    if not np.isfinite(decoded).all():
+        raise RuntimeError("In-memory MP3 decode produced non-finite samples.")
+    return np.ascontiguousarray(decoded, dtype=np.float32)
+
+
 @dataclass(frozen=True)
 class ChannelDegradation:
     """Apply named evaluation conditions or sample a training augmentation."""
@@ -174,13 +241,42 @@ class ChannelDegradation:
     augmentation: Mapping[str, Any]
 
     def __post_init__(self) -> None:
+        if self.sample_rate <= 0:
+            raise ValueError("Sample rate must be positive.")
         probability = self.augmentation["probability"]
         conditions = self.augmentation["conditions"]
-        if not 0 <= probability <= 1 or not conditions or set(conditions) - set(DEGRADED_CONDITIONS):
+        if not 0 <= probability <= 1 or not conditions or set(conditions) - set(AUGMENTATION_CONDITIONS):
             raise ValueError("Set an augmentation probability in [0, 1] and known degradation conditions.")
+        if "mp3" in conditions:
+            levels = self.augmentation.get("mp3_compression_levels")
+            if (
+                not isinstance(levels, (list, tuple))
+                or not levels
+                or any(
+                    isinstance(level, bool)
+                    or not isinstance(level, (int, float))
+                    or not np.isfinite(level)
+                    or not 0.0 <= float(level) <= 1.0
+                    for level in levels
+                )
+            ):
+                raise ValueError(
+                    "augmentation.mp3_compression_levels must be a nonempty list of values in [0, 1] when 'mp3' is enabled."
+                )
+            _ensure_mp3_support(self.sample_rate)
+        rawboost_settings = self.augmentation.get("rawboost")
+        if rawboost_settings is not None and not 0 <= rawboost_settings["probability"] <= 1:
+            raise ValueError("Set a RawBoost augmentation probability in [0, 1].")
 
     def apply(self, waveform: Waveform, condition: str, rng: np.random.Generator) -> Waveform:
         """Apply a reproducible condition to a waveform at the configured sample rate."""
+        if condition == "rawboost":
+            rawboost_settings = self.augmentation.get("rawboost")
+            if rawboost_settings is None:
+                raise ValueError("RawBoost augmentation settings are missing from configuration.")
+            if rng.random() >= rawboost_settings["probability"]:
+                return waveform
+            return rawboost(waveform, self.sample_rate, rawboost_settings, rng)
         augmented = condition == "augmented"
         if augmented:
             if rng.random() >= self.augmentation["probability"]:
@@ -188,6 +284,12 @@ class ChannelDegradation:
             condition = str(rng.choice(self.augmentation["conditions"]))
         if condition == "clean":
             return waveform
+        if condition == "mp3":
+            levels = self.augmentation.get("mp3_compression_levels")
+            if not levels:
+                raise ValueError("augmentation.mp3_compression_levels must be configured for MP3 augmentation.")
+            level = float(rng.choice(levels))
+            return mp3_codec(waveform, self.sample_rate, compression_level=level)
         if condition == "mulaw":
             return mulaw_codec(waveform, mu=self.settings["mu"])
         if condition == "short_2s":

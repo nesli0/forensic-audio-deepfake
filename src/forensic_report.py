@@ -20,7 +20,7 @@ import torch
 
 from .dataset import utterance_rng
 from .features import DEFAULT_CONFIG, FeatureExtractor, WaveformPreprocessor, load_audio, load_config
-from .models import load_cnn_checkpoint, resolve_device
+from .models import MODEL_MODES, load_cnn_checkpoint, resolve_device
 
 CAUTION = (
     "Treat this result as an investigative lead, not standalone proof. "
@@ -186,7 +186,7 @@ def main() -> None:
     """Generate an examination report using calibration from a completed evaluation."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("audio", type=Path)
-    parser.add_argument("--model", choices=("model_a", "model_b"), required=True)
+    parser.add_argument("--model", choices=tuple(MODEL_MODES), required=True)
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--calibration", type=Path)
     parser.add_argument("--condition", default="clean")
