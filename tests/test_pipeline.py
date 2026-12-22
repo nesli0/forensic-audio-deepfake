@@ -452,6 +452,23 @@ def test_gradio_comparison_scores_all_models_and_builds_ui(calibrated_models):
         assert download.json()["condition"] == "full_telephony"
 
 
+def test_gradio_legacy_two_models_and_required_rawboost_calibration(tmp_path, calibrated_models):
+    from app import AudioComparison
+
+    config, models, audio = calibrated_models
+    models.pop("model_c")
+    (tmp_path / "calibration.json").write_text(json.dumps({"schema_version": 1, "models": models}))
+    with pytest.raises(ValueError, match="Calibration is missing model_c"):
+        AudioComparison(config, "cpu")
+
+    config["paths"].pop("model_c_checkpoint")
+    comparison = AudioComparison(config, "cpu")
+    rows, _, reports = comparison.analyze(audio, simulate=False)
+    assert set(comparison.models) == {"model_a", "model_b"}
+    assert all(len(row) == 3 for row in rows)
+    assert len(reports) == 4
+
+
 def test_full_evaluate_with_three_models_and_fake_baseline(tmp_path, waveform, monkeypatch):
     la_root = tmp_path / "la"
     protocols = la_root / "ASVspoof2019_LA_cm_protocols"

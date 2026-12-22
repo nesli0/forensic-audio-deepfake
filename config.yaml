@@ -83,14 +83,14 @@ training:
   dev_feature_cache_dir: null
 
 paths:
-  model_a_checkpoint: checkpoints/model_a_clean.pt
-  model_b_checkpoint: checkpoints/model_b_augmented.pt
-  model_c_checkpoint: checkpoints/model_c_rawboost.pt
-  model_a_history: checkpoints/model_a_clean_history.json
-  model_b_history: checkpoints/model_b_augmented_history.json
-  model_c_history: checkpoints/model_c_rawboost_history.json
-  results_dir: results
-  reports_dir: results/reports
+  model_a_checkpoint: checkpoints/lab/model_a_clean.pt
+  model_b_checkpoint: checkpoints/lab/model_b_augmented.pt
+  model_c_checkpoint: checkpoints/lab/model_c_rawboost.pt
+  model_a_history: checkpoints/lab/model_a_clean_history.json
+  model_b_history: checkpoints/lab/model_b_augmented_history.json
+  model_c_history: checkpoints/lab/model_c_rawboost_history.json
+  results_dir: results/lab
+  reports_dir: results/lab/reports
 
 baseline:
   aasist_repo: external/aasist

@@ -51,6 +51,8 @@ class AudioComparison:
         self.calibration = artifact["models"]
         self.models: dict[str, torch.nn.Module] = {}
         for key, mode in MODEL_MODES.items():
+            if key == "model_c" and f"{key}_checkpoint" not in paths:
+                continue
             if key not in self.calibration:
                 raise ValueError(f"Calibration is missing {key}. Run evaluation again.")
             checkpoint_path = Path(paths[f"{key}_checkpoint"])
@@ -64,6 +66,11 @@ class AudioComparison:
                 if checkpoint["config"][field] != config[field]:
                     raise ValueError(f"The current {field} configuration differs from {key}'s checkpoint.")
             self.models[key] = model
+        self.training_data = "ASVspoof 2019 LA"
+        if config["dataset"].get("in_the_wild_training", False):
+            self.training_data += " + In-the-Wild"
+        if config["dataset"].get("mlaad_training", False):
+            self.training_data += " + MLAAD"
         self.preprocess = WaveformPreprocessor.from_config(config)
         self.extract = FeatureExtractor.from_config(config)
         self.seed = config["seed"]
@@ -126,6 +133,7 @@ def build_app(comparison: AudioComparison) -> gr.Blocks:
         analytics_enabled=False,
     ) as demo:
         gr.Markdown("# Forensic Audio Comparison")
+        gr.Markdown(f"Training data: {comparison.training_data}")
         with gr.Row(equal_height=False):
             with gr.Column(scale=2, min_width=280):
                 audio = gr.Audio(label="Recording", sources=["upload", "microphone"], type="filepath",

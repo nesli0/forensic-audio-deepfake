@@ -1,6 +1,6 @@
 # Forensic Audio Deepfake Detection Under Real-World Channel Degradations
 
-This project studies how telephone channels affect audio deepfake detection. It compares two instances of the same CNN on ASVspoof 2019 Logical Access (LA). Model A trains on clean audio. Model B trains with channel augmentation. An external pretrained detector will serve as a reference baseline.
+This project studies how telephone channels affect audio deepfake detection. It compares three instances of the same CNN on ASVspoof 2019 Logical Access (LA). Model A trains on clean audio, Model B uses channel augmentation, and Model C uses RawBoost. AASIST provides a pretrained reference baseline. A separate mixed-data experiment adds In-the-Wild training recordings and holds out speakers for evaluation.
 
 ## Research questions
 
@@ -78,16 +78,17 @@ print(prepared.shape, extract(prepared).shape)
 
 With the default LFCC configuration, the output is `(64000,) (1, 60, 398)`.
 
-## Train the two CNNs
+## Train the three CNNs
 
 From the repository root, use the activated environment's Python or substitute the path to the environment's interpreter.
 
 ```bash
 python -m src.train --mode clean --balanced-train
 python -m src.train --mode augmented --balanced-train
+python -m src.train --mode rawboost --balanced-train
 ```
 
-Use `--dataset-root` to point to a local dataset mount. Omit `--balanced-train` in both commands to use the full training partition with the default configuration. Both runs log loss, ROC-AUC, and EER per epoch. Checkpoints are selected by clean development EER and written with the JSON histories under `checkpoints/`.
+Use `--dataset-root` to point to a local dataset mount. Omit `--balanced-train` in all three commands to use the full training partition with the default configuration. All runs log loss, ROC-AUC, and EER per epoch. Checkpoints are selected by clean development EER and written with the JSON histories under `checkpoints/lab/`. For the mixed-data experiment, use `--config config_mixed.yaml` with each training command and provide the configured In-the-Wild dataset.
 
 ## Run a reference baseline
 
@@ -112,26 +113,48 @@ python -m src.evaluate --baseline aasist
 python -m src.forensic_report data/custom_phone/real/example.wav --model model_a
 ```
 
-Evaluation writes `results/metrics.json`, `results/summary_table.csv`, `results/calibration.json`, and five figures under `results/figures/`. The AASIST run requires the upstream checkout described above. Use `--baseline wav2vec2` to select the alternative.
+Evaluation writes `metrics.json`, `summary_table.csv`, `calibration.json`, `per_attack.csv`, individual score CSVs and figures under `results/lab/` by default. Use `--config config_mixed.yaml --baseline none` for the mixed-data evaluation. The AASIST run requires the upstream checkout described above. Use `--baseline wav2vec2` to select the alternative.
 
 Each model's operating threshold and likelihood-ratio calibrator are fitted on clean development scores. The summary reports EER in percent, ROC-AUC, false alarm and miss rates as fractions, and the class-balanced log likelihood-ratio cost `cllr`. The condition EER operating point is the attainable threshold closest to equal errors. The interpolated EER can differ from either rate at that threshold. The hypothesis intervals use paired speaker resampling of the official evaluation split. Custom phone recordings are scored in their recorded condition.
 
-The examination command verifies the checkpoint against its saved calibration, then writes Markdown and JSON under `results/reports/`. The recording path above is an example. Use `--condition full_telephony` to examine the same recording after channel simulation.
+The examination command verifies the checkpoint against its saved calibration, then writes Markdown and JSON under the configured reports directory. The recording path above is an example. Use `--condition full_telephony` to examine the same recording after channel simulation.
 
 ## Compare models in the Gradio app
 
-Train both CNNs or restore their checkpoints from a previous experiment. The app also requires `results/calibration.json`. Full evaluation produces this file, or it can be generated independently using the official train/dev/eval protocol files and only the clean development audio. Start the app using the same run configuration.
+Restore the checkpoints and matching calibration from the experiment package. No training or dataset is necessary to use the saved calibrated detectors. Keep experiments separate:
+
+| Experiment | Checkpoints | Calibration and results | App command |
+| --- | --- | --- | --- |
+| ASVspoof lab | `checkpoints/lab/` | `results/lab/` | `python app.py` |
+| ASVspoof + In-the-Wild | `checkpoints/mixed/` | `results/mixed/` | `python app.py --config config_mixed.yaml` |
+| Original eight-epoch demo | `checkpoints/eski_8epoch/` | `results/eski_8epoch/` | `python app.py --config config_legacy.yaml` |
+
+For the shared experiment ZIP, copy the top-level lab checkpoint files and lab evaluation files (including `figures/` and `scores/`) into the `lab/` folders above. Copy the `mixed/` and `eski_8epoch/` subfolders directly. The legacy configuration is for the two original models. The lab and mixed configurations require three checkpoints and their matching calibration.
+
+If training new lab checkpoints instead of restoring them, calibrate all three models after training:
 
 ```bash
 python -m src.evaluate --calibration-only
 python app.py
 ```
 
-Open [the local Gradio app](http://127.0.0.1:7860), upload a recording or use the microphone, and select **Analyze recording**. The telephone switch applies the same simulated signal to both models. The comparison shows raw spoof scores, each model's clean threshold, and calibrated LR. The spectrogram reflects the analyzed waveform, and each model produces a downloadable Markdown and JSON report. The report hash covers the file received by the app.
+Open [the local Gradio app](http://127.0.0.1:7860), upload a recording or use the microphone, and select **Analyze recording**. The telephone switch applies the same simulated signal to all loaded models. The comparison shows raw spoof scores, each model's clean threshold, and calibrated LR. The spectrogram reflects the analyzed waveform, and each model produces a downloadable Markdown and JSON report. The report hash covers the file received by the app.
 
-### Verified local calibration
+### Expanded experiment results
 
-The recovered eight-epoch checkpoints from the balanced 4,000-trial Kaggle experiment were calibrated locally on all 24,844 official clean development trials. The generated `results/calibration.json` records each checkpoint's SHA-256 hash and fitted likelihood-ratio parameters.
+The saved expanded experiments report the following held-out EER values. Lower EER is better.
+
+| Evaluation condition | Lab A | Lab B | Lab C | Mixed A | Mixed B | Mixed C |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ASVspoof clean | 12.31% | 10.03% | 14.27% | 8.09% | 13.17% | 12.74% |
+| ASVspoof full telephony | 25.00% | 19.50% | 26.73% | 25.39% | 22.39% | 37.44% |
+| In-the-Wild test | 89.68% | 78.85% | 91.99% | 3.82% | 5.00% | 6.02% |
+
+Lab Model B improved telephony EER by 5.51 percentage points over Lab A (95% paired speaker bootstrap interval 3.64 to 7.63). Mixed Model B achieved 23.24% EER on simulated telephone In-the-Wild audio, compared with 46.05% for Mixed A and 37.60% for Mixed C. The lab In-the-Wild results use the full external dataset, whereas mixed models use a held-out speaker subset. Modern voice clones remain difficult to detect. The original laboratory and mixed score tables and calibrators were recomputed and checked against the supplied artifacts.
+
+### Original verified local calibration
+
+The recovered eight-epoch checkpoints from the balanced 4,000-trial Kaggle experiment were calibrated locally on all 24,844 official clean development trials. The archived calibration records each checkpoint's SHA-256 hash and fitted likelihood-ratio parameters.
 
 | Model | Development EER (%) | Development ROC-AUC | Clean decision threshold |
 | --- | ---: | ---: | ---: |
@@ -142,9 +165,9 @@ Both checkpoints and the generated calibration passed a local Gradio integration
 
 ## Run the notebook or the smoke tests
 
-Open [run_experiments.ipynb](notebooks/run_experiments.ipynb) in Colab or Kaggle. Set the checkout and dataset location in the first code cell if autodetection needs an override. Leave `INSTALL_REQUIREMENTS` enabled on a new runtime to install into an isolated Python environment. Model A training, Model B training, evaluation, and export have separate cells. Evaluation displays the histories, comparison table, hypothesis intervals, and five figures. On Kaggle the run defaults to `/kaggle/working/forensic-results`. Download `forensic-experiment.zip` before ending the session, or save a Kaggle version with the output files. [Kaggle Notebooks documentation](https://www.kaggle.com/docs/notebooks)
+Open [run_experiments.ipynb](notebooks/run_experiments.ipynb) in Colab or Kaggle. Set the checkout and dataset location in the first code cell if autodetection needs an override. Leave `INSTALL_REQUIREMENTS` enabled on a new runtime to install into an isolated Python environment. Model A training, Model B training, Model C training, evaluation, and export have separate cells. Evaluation displays the histories, comparison table, hypothesis intervals, and five figures. On Kaggle the run defaults to `/kaggle/working/forensic-results`. Download `forensic-experiment.zip` before ending the session, or save a Kaggle version with the output files. [Kaggle Notebooks documentation](https://www.kaggle.com/docs/notebooks)
 
-The notebook recognizes the Kaggle mount at `/kaggle/input/datasets/awsaf49/asvpoof-2019-dataset/LA/LA`. Its default clean development cache uses about 2.4 GB of local disk for the full split. Both models reuse those features while scoring the full development split at every epoch. Set `CACHE_DEV_FEATURES = False` when disk space is limited. Full evaluation still scores 71,237 trials under each of six conditions.
+The notebook recognizes the Kaggle mount at `/kaggle/input/datasets/awsaf49/asvpoof-2019-dataset/LA/LA`. Its default clean development cache uses about 2.4 GB of local disk for the full split. All three models reuse those features while scoring the full development split at every epoch. Set `CACHE_DEV_FEATURES = False` when disk space is limited. Full evaluation still scores 71,237 trials under each of six conditions.
 
 Run the tests from the repository root with the project environment active.
 
