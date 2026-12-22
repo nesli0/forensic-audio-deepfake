@@ -4,6 +4,10 @@ deterministic: true
 dataset:
   root: data/asvspoof2019
   custom_phone_root: data/custom_phone
+  in_the_wild_root: data/in_the_wild
+  in_the_wild_training: false
+  mlaad_root: data/mlaad_tiny
+  mlaad_training: false
   balanced_train: false
   max_per_class: 2000  # Used only with balanced_train enabled. Use null for no cap.
 
@@ -11,6 +15,7 @@ audio:
   sample_rate: 16000
   duration_seconds: 4.0
   crop: center
+  pad: repeat
 
 features:
   type: lfcc  # lfcc or log_mel
@@ -43,15 +48,34 @@ augmentation:
   noise_snrs_db: [20.0, 10.0, 5.0]
   noise_colors: [white, pink]
   short_crop: random
+  rawboost:
+    algo: 5
+    probability: 0.8
+    n_bands: 5
+    min_f: 20
+    max_f: 8000
+    min_bw: 100
+    max_bw: 1000
+    min_coeff: 10
+    max_coeff: 100
+    min_g: 0
+    max_g: 0
+    min_bias: 5
+    max_bias: 20
+    n_f: 5
+    p: 10
+    g_sd: 2
+    snr_min: 10
+    snr_max: 40
 
 model:
   channels: [16, 32, 64, 96]
   dropout: 0.25
 
 training:
-  epochs: 8
+  epochs: 20
   batch_size: 64
-  num_workers: 2
+  num_workers: 6
   learning_rate: 0.001
   weight_decay: 0.0001
   use_pos_weight: true
@@ -59,12 +83,14 @@ training:
   dev_feature_cache_dir: null
 
 paths:
-  model_a_checkpoint: checkpoints/model_a_clean.pt
-  model_b_checkpoint: checkpoints/model_b_augmented.pt
-  model_a_history: checkpoints/model_a_clean_history.json
-  model_b_history: checkpoints/model_b_augmented_history.json
-  results_dir: results
-  reports_dir: results/reports
+  model_a_checkpoint: checkpoints/lab/model_a_clean.pt
+  model_b_checkpoint: checkpoints/lab/model_b_augmented.pt
+  model_c_checkpoint: checkpoints/lab/model_c_rawboost.pt
+  model_a_history: checkpoints/lab/model_a_clean_history.json
+  model_b_history: checkpoints/lab/model_b_augmented_history.json
+  model_c_history: checkpoints/lab/model_c_rawboost_history.json
+  results_dir: results/lab
+  reports_dir: results/lab/reports
 
 baseline:
   aasist_repo: external/aasist

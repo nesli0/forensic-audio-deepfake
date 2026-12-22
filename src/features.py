@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -41,14 +42,37 @@ def load_audio(path: str | Path, sample_rate: int = 16000) -> Waveform:
         samples, source_rate = sf.read(audio_path, dtype="float32", always_2d=True)
     except sf.LibsndfileError as error:
         ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg is None:
+        ffprobe = shutil.which("ffprobe")
+        if ffmpeg is None or ffprobe is None:
             raise ValueError(
-                f"SoundFile could not decode {audio_path}. Install FFmpeg on PATH for additional codecs."
+                f"SoundFile could not decode {audio_path}. Install FFmpeg and FFprobe on PATH for additional codecs."
             ) from error
+        resolved = str(audio_path.resolve())
+        probe = subprocess.run(
+            [
+                ffprobe, "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=channels,sample_rate",
+                "-of", "json", resolved,
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if probe.returncode:
+            message = probe.stderr.decode(errors="replace").strip()
+            raise ValueError(f"FFprobe could not inspect {audio_path}: {message}") from error
+        try:
+            stream = json.loads(probe.stdout.decode("utf-8"))["streams"][0]
+            channels = int(stream["channels"])
+            source_rate = int(stream["sample_rate"])
+        except (KeyError, IndexError, TypeError, ValueError) as probe_error:
+            raise ValueError(f"FFprobe returned invalid audio stream metadata for {audio_path}.") from probe_error
+        if channels <= 0 or source_rate <= 0:
+            raise ValueError(f"FFprobe returned non-positive audio stream metadata for {audio_path}.")
+
         process = subprocess.run(
             [
-                ffmpeg, "-nostdin", "-v", "error", "-i", str(audio_path.resolve()),
-                "-map", "0:a:0", "-ac", "1", "-ar", str(sample_rate), "-f", "f32le", "pipe:1",
+                ffmpeg, "-nostdin", "-v", "error", "-i", resolved,
+                "-map", "0:a:0", "-f", "f32le", "pipe:1",
             ],
             capture_output=True,
             check=False,
@@ -56,7 +80,12 @@ def load_audio(path: str | Path, sample_rate: int = 16000) -> Waveform:
         if process.returncode:
             message = process.stderr.decode(errors="replace").strip()
             raise ValueError(f"FFmpeg could not decode {audio_path}: {message}") from error
-        return mono_waveform(np.frombuffer(process.stdout, dtype="<f4")).copy()
+        byte_count = len(process.stdout)
+        if byte_count == 0 or byte_count % (4 * channels) != 0:
+            raise ValueError(
+                f"FFmpeg decoded an unexpected byte count ({byte_count}) for {channels} channel(s) from {audio_path}."
+            )
+        samples = np.frombuffer(process.stdout, dtype="<f4").reshape(-1, channels).astype(np.float32, copy=True)
 
     waveform = mono_waveform(samples.mean(axis=1))
     return resample_waveform(waveform, source_rate, sample_rate)
@@ -70,6 +99,18 @@ class WaveformPreprocessor:
     duration_seconds: float
     crop: str
     channel: ChannelDegradation
+    pad: str = "zero"
+    noise_floor_db: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.noise_floor_db is not None and not -100 <= self.noise_floor_db < 0:
+            raise ValueError("Noise floor must be null or between -100 and 0 dB relative to the signal level.")
+        if self.pad not in {"repeat", "zero"}:
+            raise ValueError("Padding mode must be 'repeat' or 'zero'.")
+        if self.crop not in {"start", "center", "random"}:
+            raise ValueError("Crop mode must be 'start', 'center', or 'random'.")
+        if self.sample_rate <= 0 or self.num_samples <= 0:
+            raise ValueError("Sample rate and duration must yield a positive sample count.")
 
     @classmethod
     def from_config(cls, config: Mapping[str, Any]) -> WaveformPreprocessor:
@@ -77,12 +118,21 @@ class WaveformPreprocessor:
         audio = config["audio"]
         sample_rate = audio["sample_rate"]
         channel = ChannelDegradation(sample_rate, config["degradations"], config["augmentation"])
-        return cls(sample_rate, audio["duration_seconds"], audio["crop"], channel)
+        return cls(
+            sample_rate, audio["duration_seconds"], audio["crop"], channel,
+            pad=audio.get("pad", "zero"), noise_floor_db=audio.get("noise_floor_db"),
+        )
+
+    def _hide_digital_silence(self, source: Waveform, rng: np.random.Generator) -> Waveform:
+        """Add faint noise: digital silence marks how a file was processed, not whether the voice is fake."""
+        level = float(np.sqrt(np.mean(np.square(source, dtype=np.float64))))
+        noise = rng.standard_normal(len(source)) * level * 10 ** (self.noise_floor_db / 20)
+        return (source + noise).astype(np.float32)
 
     @property
     def num_samples(self) -> int:
         """Return the model input length in samples."""
-        return round(self.sample_rate * self.duration_seconds)
+        return int(round(self.sample_rate * self.duration_seconds))
 
     def __call__(
         self,
@@ -90,13 +140,39 @@ class WaveformPreprocessor:
         *,
         condition: str = "clean",
         rng: np.random.Generator | None = None,
+        crop: str | None = None,
     ) -> Waveform:
-        """Crop a common source window, apply the channel, and right-pad with zeros."""
+        """Crop a common source window, apply the channel, and pad to fixed length."""
         rng = np.random.default_rng(0) if rng is None else rng
-        source = crop_waveform(mono_waveform(waveform), self.num_samples, crop=self.crop, rng=rng)
+        source = mono_waveform(waveform)
+        if self.noise_floor_db is not None:
+            audible = np.flatnonzero(np.abs(source) > 1e-4)
+            if len(audible):
+                source = source[audible[0]:audible[-1] + 1]
+        source = crop_waveform(source, self.num_samples, crop=self.crop if crop is None else crop, rng=rng)
+        if self.noise_floor_db is not None:
+            source = self._hide_digital_silence(source, rng)
         transformed = self.channel.apply(source, condition, rng)
         missing = self.num_samples - len(transformed)
-        return np.pad(transformed, (0, missing)) if missing else transformed
+        if missing <= 0:
+            return transformed
+        if self.pad == "repeat":
+            return np.resize(transformed, self.num_samples).astype(np.float32, copy=False)
+        return np.pad(transformed, (0, missing))
+
+
+def _delta(features: NDArray[np.floating[Any]], width: int = 2) -> NDArray[np.float64]:
+    """Compute regression deltas over +-width frames with edge padding."""
+    padded = np.pad(np.asarray(features, dtype=np.float64), ((0, 0), (width, width)), mode="edge")
+    denom = 2.0 * sum(offset * offset for offset in range(1, width + 1))
+    frames = features.shape[1]
+    numerator = np.zeros_like(features, dtype=np.float64)
+    for offset in range(1, width + 1):
+        numerator += offset * (
+            padded[:, width + offset : width + offset + frames]
+            - padded[:, width - offset : width - offset + frames]
+        )
+    return numerator / denom
 
 
 class FeatureExtractor:
@@ -109,6 +185,7 @@ class FeatureExtractor:
         self.hop_length = settings["hop_length"]
         self.n_lfcc = settings["n_lfcc"]
         self.log_floor = settings["log_floor"]
+        self.deltas = bool(settings.get("deltas", False))
         if self.kind not in {"lfcc", "log_mel"}:
             raise ValueError("Feature type must be lfcc or log_mel.")
         if sample_rate <= 0 or not 0 < self.hop_length <= self.win_length <= self.n_fft:
@@ -163,4 +240,8 @@ class FeatureExtractor:
         features = np.log(np.maximum(energies, self.log_floor))
         if self.kind == "lfcc":
             features = fft.dct(features, type=2, axis=0, norm="ortho")[: self.n_lfcc]
+        if self.deltas:
+            delta1 = _delta(features)
+            delta2 = _delta(delta1)
+            features = np.concatenate((features, delta1, delta2), axis=0)
         return np.ascontiguousarray(features[None, :, :], dtype=np.float32)

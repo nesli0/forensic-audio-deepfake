@@ -1,0 +1,115 @@
+seed: 2026
+deterministic: true
+
+dataset:
+  root: data/asvspoof2019
+  custom_phone_root: data/custom_phone
+  in_the_wild_root: data/in_the_wild
+  in_the_wild_training: false
+  mlaad_root: data/mlaad_tiny
+  mlaad_training: false
+  balanced_train: false
+  max_per_class: 2000  # Used only with balanced_train enabled. Use null for no cap.
+
+audio:
+  sample_rate: 16000
+  duration_seconds: 6.0
+  crop: center
+  pad: repeat
+  noise_floor_db: -45.0  # Hides digital silence, which reveals file processing rather than fakes.
+
+features:
+  type: lfcc  # lfcc or log_mel
+  n_fft: 512
+  win_length: 320
+  hop_length: 160
+  n_mels: 64
+  n_linear_filters: 20
+  n_lfcc: 20
+  deltas: true
+  f_min_hz: 0.0
+  f_max_hz: 8000.0
+  log_floor: 1.0e-10
+
+degradations:
+  telephone:
+    low_hz: 300.0
+    high_hz: 3400.0
+    sample_rate: 8000
+    filter_order: 4
+  mu: 255.0
+  noise_color: white
+  evaluation_noise_snr_db: 10.0
+  short_seconds: 2.0
+  short_crop: center
+  full_telephony_snr_db: [10.0, 15.0]
+
+augmentation:
+  probability: 0.8
+  conditions: [bandpass_8khz, mulaw, noise_10db, short_2s, full_telephony, mp3]
+  mp3_compression_levels: [0.3, 0.6, 0.9]
+  noise_snrs_db: [20.0, 10.0, 5.0]
+  noise_colors: [white, pink]
+  short_crop: random
+  rawboost:
+    algo: 5
+    probability: 0.8
+    n_bands: 5
+    min_f: 20
+    max_f: 8000
+    min_bw: 100
+    max_bw: 1000
+    min_coeff: 10
+    max_coeff: 100
+    min_g: 0
+    max_g: 0
+    min_bias: 5
+    max_bias: 20
+    n_f: 5
+    p: 10
+    g_sd: 2
+    snr_min: 10
+    snr_max: 40
+
+model:
+  architecture: lcnn_lstm
+  dropout: 0.7
+
+training:
+  epochs: 30
+  batch_size: 64
+  num_workers: 6
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  use_pos_weight: true
+  random_crop: true
+  lr_halve_every: 10
+  ema_decay: 0.999
+  selection_start_epoch: 11
+  device: auto
+  dev_feature_cache_dir: null
+
+paths:
+  model_a_checkpoint: checkpoints/lcnn_lab/model_a_clean.pt
+  model_b_checkpoint: checkpoints/lcnn_lab/model_b_augmented.pt
+  model_c_checkpoint: checkpoints/lcnn_lab/model_c_rawboost.pt
+  model_a_history: checkpoints/lcnn_lab/model_a_clean_history.json
+  model_b_history: checkpoints/lcnn_lab/model_b_augmented_history.json
+  model_c_history: checkpoints/lcnn_lab/model_c_rawboost_history.json
+  results_dir: results/lcnn_lab
+  reports_dir: results/lcnn_lab/reports
+
+baseline:
+  aasist_repo: external/aasist
+  aasist_config: external/aasist/config/AASIST.conf
+  aasist_checkpoint: external/aasist/models/weights/AASIST.pth
+  wav2vec2_model: Vansh180/deepfake-audio-wav2vec2
+  wav2vec2_revision: 195cc2d99b1aa59ddc57d8d27cc51bd28bd2642e
+
+evaluation:
+  conditions: [clean, bandpass_8khz, mulaw, noise_10db, short_2s, full_telephony]
+  batch_size: 64
+  baseline_batch_size: 16
+  bootstrap_replicates: 1000
+  confidence_level: 0.95
+  h1_min_eer_increase_pp: 5.0
