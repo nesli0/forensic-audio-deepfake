@@ -7,9 +7,11 @@ import hashlib
 import json
 import math
 import platform
+import re
 import shutil
 import subprocess
 from datetime import datetime, timezone
+from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Mapping
@@ -25,7 +27,7 @@ from .models import MODEL_MODES, load_cnn_checkpoint, resolve_device
 CAUTION = (
     "Treat this result as an investigative lead, not standalone proof. "
     "Interpret it alongside provenance, channel conditions, and independent evidence. "
-    "The likelihood ratio was calibrated on clean development audio and may transfer poorly to other channels."
+    "The likelihood ratio was calibrated on development audio and may transfer poorly to other channels."
 )
 
 
@@ -66,6 +68,7 @@ def audio_metadata(path: Path) -> tuple[float, int]:
     return float(duration), int(stream["sample_rate"])
 
 
+@lru_cache(maxsize=1)
 def software_versions() -> dict[str, str]:
     """Record the runtime, installed project package versions, and available audio tools."""
     versions = {"python": platform.python_version(), "libsndfile": sf.__libsndfile_version__}
@@ -114,8 +117,10 @@ def write_forensic_report(
         "likelihood_ratio_spoof_to_genuine": lr, "log_likelihood_ratio_spoof_to_genuine": log_lr,
         "clean_dev_metrics": dict(model_calibration["dev_metrics"]),
         "lr_calibration": dict(model_calibration["lr_calibration"]),
-        "software_versions": software_versions(), "caution": CAUTION,
+        "software_versions": dict(software_versions()), "caution": CAUTION,
     }
+    scope = model_calibration.get("calibration_scope", "Clean development")
+    report["calibration_scope"] = scope
     model = report["model"]
     dev = report["clean_dev_metrics"]
     versions = "\n".join(f"- {name} `{value}`" for name, value in report["software_versions"].items())
@@ -131,11 +136,11 @@ def write_forensic_report(
         f"- Model `{model['name']}`\n"
         f"- Checkpoint version `{model['checkpoint_version']}`\n"
         f"- Checkpoint SHA-256 `{model.get('checkpoint_sha256') or 'Unavailable'}`\n"
-        f"- Clean development threshold `{threshold:.8g}`\n"
+        f"- {scope} threshold `{threshold:.8g}`\n"
         f"- Raw spoof score `{raw_score:.8g}`\n"
         f"- Calibrated LR (spoof / genuine) `{lr:.8g}`\n"
         f"- Threshold result `{report['decision']}`\n\n"
-        "## Clean development operating characteristics\n\n"
+        f"## {scope} operating characteristics\n\n"
         f"- EER {dev['eer_percent']:.4f}%\n"
         f"- False alarm rate {100 * dev['far_at_clean']:.4f}%\n"
         f"- Miss rate {100 * dev['miss_at_clean']:.4f}%\n\n"
@@ -144,7 +149,8 @@ def write_forensic_report(
     )
     destination = Path(output_dir)
     destination.mkdir(parents=True, exist_ok=True)
-    stem = f"examination_{timestamp:%Y%m%dT%H%M%S}_{examination[:12]}"
+    slug = re.sub(r"[^a-z0-9]+", "_", model["name"].lower()).strip("_")
+    stem = f"{slug}_{timestamp:%Y%m%dT%H%M%S}_{examination[:12]}"
     markdown_path, json_path = destination / f"{stem}.md", destination / f"{stem}.json"
     json_text = json.dumps(report, indent=2, allow_nan=False) + "\n"
     markdown_path.write_text(markdown, encoding="utf-8")

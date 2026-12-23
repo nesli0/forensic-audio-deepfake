@@ -84,6 +84,8 @@ paths:
   model_a_checkpoint: checkpoints/mixed/model_a_clean.pt
   model_b_checkpoint: checkpoints/mixed/model_b_augmented.pt
   model_c_checkpoint: checkpoints/mixed/model_c_rawboost.pt
+  model_b_plus_checkpoint: checkpoints/bplus/robust.pt  # Optional: the app adds the improved Model B when this file exists.
+  model_b_plus_calibration: checkpoints/bplus/calibration.json
   model_a_history: checkpoints/mixed/model_a_clean_history.json
   model_b_history: checkpoints/mixed/model_b_augmented_history.json
   model_c_history: checkpoints/mixed/model_c_rawboost_history.json

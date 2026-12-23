@@ -27,11 +27,14 @@ from src.forensic_report import (
     likelihood_ratio,
     write_forensic_report,
 )
+from src.interface import CSS_PATH, FORCE_LIGHT, build_theme, evidence_panel, header
 from src.models import MODEL_MODES, load_cnn_checkpoint, resolve_device
+from src.robust_cnn import RobustDetector
 
 MODEL_LABELS = {
     "model_a": "Model A · Clean",
     "model_b": "Model B · Telephone",
+    "model_b_plus": "Model B · Improved",
     "model_c": "Model C · RawBoost",
 }
 
@@ -66,6 +69,15 @@ class AudioComparison:
                 if checkpoint["config"][field] != config[field]:
                     raise ValueError(f"The current {field} configuration differs from {key}'s checkpoint.")
             self.models[key] = model
+        self.improved = None
+        improved_path = paths.get("model_b_plus_checkpoint")
+        if improved_path and Path(improved_path).is_file():
+            self.improved = RobustDetector(improved_path, paths["model_b_plus_calibration"], self.device)
+            self.calibration["model_b_plus"] = self.improved.calibration
+        elif improved_path:
+            print(f"Improved Model B is not shown because {improved_path} is missing.")
+        loaded = {*self.models, *(["model_b_plus"] if self.improved else [])}
+        self.names = {key: label for key, label in MODEL_LABELS.items() if key in loaded}
         self.training_data = "ASVspoof 2019 LA"
         if config["dataset"].get("in_the_wild_training", False):
             self.training_data += " + In-the-Wild"
@@ -80,14 +92,15 @@ class AudioComparison:
         power = 10 * np.log10(np.maximum(self.extract.power_spectrogram(waveform), 1e-10))
         maximum = float(power.max())
         frame_seconds = self.extract.hop_length / self.preprocess.sample_rate
-        fig = Figure(figsize=(8.5, 3.4), layout="constrained")
+        fig = Figure(figsize=(10, 2.7), layout="constrained")
         axis = fig.subplots()
         image = axis.imshow(
-            power, origin="lower", aspect="auto", cmap="magma", vmin=maximum - 75, vmax=maximum,
+            power, origin="lower", aspect="auto", cmap="gray_r", vmin=maximum - 75, vmax=maximum,
             extent=(0, power.shape[1] * frame_seconds, 0, self.preprocess.sample_rate / 2000),
         )
         axis.set(xlabel="Time (s)", ylabel="Frequency (kHz)")
-        fig.colorbar(image, ax=axis, label="STFT power (dB)")
+        axis.spines[["top", "right"]].set_visible(False)
+        fig.colorbar(image, ax=axis, label="STFT power (dB)").outline.set_visible(False)
         return fig
 
     @torch.inference_mode()
@@ -99,12 +112,15 @@ class AudioComparison:
         waveform = load_audio(path, self.preprocess.sample_rate)
         prepared = self.preprocess(waveform, condition=condition, rng=utterance_rng(self.seed, digest))
         features = torch.from_numpy(self.extract(prepared)).unsqueeze(0).to(self.device)
-        rows = [[label] for label in ("Raw spoof score", "Clean decision threshold",
+        rows = [[label] for label in ("Raw spoof score", "Decision threshold",
                                      "Calibrated LR (spoof / genuine)", "Threshold result")]
         reports = []
-        for key, model in self.models.items():
+        for key in self.names:
             calibration = self.calibration[key]
-            score = model(features).item()
+            if key == "model_b_plus":
+                score = self.improved.score(waveform, condition, digest)
+            else:
+                score = self.models[key](features).item()
             threshold = calibration["threshold"]
             lr, _ = likelihood_ratio(score, calibration["lr_calibration"])
             values = (f"{score:.6g}", f"{threshold:.6g}", f"{lr:.6g}",
@@ -119,39 +135,46 @@ class AudioComparison:
 
 def build_app(comparison: AudioComparison) -> gr.Blocks:
     """Build the upload, microphone, model comparison, and report interface."""
-    def analyze(path: str | None, simulate: bool) -> tuple[list[list[str]], Figure, list[str]]:
+    empty_panel = evidence_panel(comparison.names, comparison.calibration)
+
+    def analyze(path: str | None, simulate: bool) -> tuple[list[list[str]], Figure, list[str], str]:
         if not path:
             raise gr.Error("Upload a file or make a recording first.")
         try:
-            return comparison.analyze(path, simulate)
+            rows, figure, files = comparison.analyze(path, simulate)
         except (OSError, RuntimeError, ValueError) as error:
             raise gr.Error(str(error)) from error
+        scores = [float(value) for value in rows[0][1:]]
+        return rows, figure, files, evidence_panel(comparison.names, comparison.calibration, scores, simulate)
 
     with gr.Blocks(
-        title="Forensic Audio Comparison",
-        theme=gr.themes.Soft(primary_hue="teal", neutral_hue="slate"),
+        title="Forensic Audio Comparison", theme=build_theme(), css_paths=CSS_PATH, js=FORCE_LIGHT,
         analytics_enabled=False,
     ) as demo:
-        gr.Markdown("# Forensic Audio Comparison")
-        gr.Markdown(f"Training data: {comparison.training_data}")
+        extra = " (improved Model B also used MLAAD)" if comparison.improved else ""
+        gr.HTML(header(comparison.training_data + extra))
         with gr.Row(equal_height=False):
-            with gr.Column(scale=2, min_width=280):
+            with gr.Column(scale=1, min_width=300):
                 audio = gr.Audio(label="Recording", sources=["upload", "microphone"], type="filepath",
                                  format=None, editable=False)
-                simulate = gr.Checkbox(label="Simulate telephone channel")
-                analyze_button = gr.Button("Analyze recording", variant="primary")
-                reports = gr.File(label="Download examination reports", file_count="multiple", interactive=False)
+                simulate = gr.Checkbox(label="Simulate telephone channel", elem_id="telephone")
+                analyze_button = gr.Button("Analyze recording", variant="primary", elem_id="analyze")
+                reports = gr.File(label="Examination reports", file_count="multiple", interactive=False,
+                                  elem_id="reports")
+                gr.Markdown(CAUTION, elem_id="caution")
             with gr.Column(scale=3, min_width=360):
-                headers = ["Measurement", *(MODEL_LABELS[key] for key in comparison.models)]
+                evidence = gr.HTML(empty_panel)
+                spectrogram = gr.Plot(label="Voiceprint of the analyzed signal", elem_id="voiceprint")
+                headers = ["Measurement", *comparison.names.values()]
                 comparison_table = gr.Dataframe(
-                    headers=headers,
-                    datatype=["str"] * len(headers), interactive=False, label="Model comparison",
+                    headers=headers, datatype=["str"] * len(headers), interactive=False, wrap=True,
+                    label="Measurements", elem_id="measurements",
                 )
-                spectrogram = gr.Plot(label="Analyzed spectrogram")
-                gr.Markdown(CAUTION)
-        analyze_button.click(
-            analyze, inputs=[audio, simulate], outputs=[comparison_table, spectrogram, reports], api_name="analyze"
-        )
+        outputs = [comparison_table, spectrogram, reports, evidence]
+        analyze_button.click(analyze, inputs=[audio, simulate], outputs=outputs, api_name="analyze")
+        # A result must never sit beside a different recording or channel setting.
+        gr.on([audio.change, simulate.change], lambda: (None, None, None, empty_panel), outputs=outputs,
+              show_progress="hidden", api_name=False)
     return demo
 
 

@@ -140,6 +140,23 @@ python app.py
 
 Open [the local Gradio app](http://127.0.0.1:7860), upload a recording or use the microphone, and select **Analyze recording**. The telephone switch applies the same simulated signal to all loaded models. The comparison shows raw spoof scores, each model's clean threshold, and calibrated LR. The spectrogram reflects the analyzed waveform, and each model produces a downloadable Markdown and JSON report. The report hash covers the file received by the app.
 
+### Improved Model B
+
+With `config_mixed.yaml` the app also shows an improved Model B when `checkpoints/bplus/robust.pt` and its `calibration.json` exist. It is a larger CNN ([src/robust_cnn.py](src/robust_cnn.py)) trained on ASVspoof, In-the-Wild, and MLAAD audio with varied telephone, noise, and reverberation effects. Because the network and the training data both changed, it does not replace Model B in the hypothesis tests. Without those files the app opens with Models A, B, and C.
+
+Both models were scored once on the same held-out clips. EER is in percent, and the false alarm rate uses each model's fixed threshold.
+
+| Test | Model B EER | Improved EER | Model B false alarms | Improved false alarms |
+| --- | ---: | ---: | ---: | ---: |
+| ASVspoof clean | 12.8 | 7.8 | 0.4 | 0.4 |
+| ASVspoof full telephony | 23.1 | 20.2 | 1.8 | 22.0 |
+| In-the-Wild clean | 5.0 | 5.2 | 3.1 | 3.9 |
+| In-the-Wild full telephony | 24.1 | 21.2 | 4.7 | 19.6 |
+| MLAAD English | 50.7 | 29.2 | 67.4 | 65.4 |
+| MLAAD German | 40.0 | 13.8 | 41.4 | 19.2 |
+
+The In-the-Wild differences are not statistically clear. On telephone audio the improved model catches more clones but also flags more genuine speech.
+
 ### Expanded experiment results
 
 The saved expanded experiments report the following held-out EER values. Lower EER is better.
